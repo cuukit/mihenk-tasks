@@ -1,0 +1,100 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/orders/OrderHistoryPage.tsx b/src/features/orders/OrderHistoryPage.tsx
+index cc7a1f8..7bafe36 100644
+--- a/src/features/orders/OrderHistoryPage.tsx
++++ b/src/features/orders/OrderHistoryPage.tsx
+@@ -12,7 +12,10 @@ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { useClock } from '../../app/ClockContext';
+ import { daysBetween, formatDate } from '../../utils/dates';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { formatMoney } from '../../utils/money';
++
++const toDollars = (cents: number) => cents / 100;
++const formatPrice = (dollars: number) => formatMoney(Math.round(dollars * 100));
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useRecentOrders } from './recentOrders';
+diff --git a/src/features/saved/SaveForLaterButton.tsx b/src/features/saved/SaveForLaterButton.tsx
+index 3eee683..e77512e 100644
+--- a/src/features/saved/SaveForLaterButton.tsx
++++ b/src/features/saved/SaveForLaterButton.tsx
+@@ -1,7 +1,7 @@
+ import type { Product } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Button } from '../../components/Button';
+-import { toDollars } from '../../utils/legacyFormat';
++const toDollars = (cents: number) => cents / 100;
+ import { useSavedItems } from './SavedItemsContext';
+ 
+ export function SaveForLaterButton({ product }: { product: Product }) {
+diff --git a/src/features/saved/SavedPage.tsx b/src/features/saved/SavedPage.tsx
+index 83d1291..6ecbbcb 100644
+--- a/src/features/saved/SavedPage.tsx
++++ b/src/features/saved/SavedPage.tsx
+@@ -6,7 +6,10 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { useToast } from '../../components/Toast';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { formatMoney } from '../../utils/money';
++
++const toDollars = (cents: number) => cents / 100;
++const formatPrice = (dollars: number) => formatMoney(Math.round(dollars * 100));
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useCatalog } from '../products/CatalogContext';
+diff --git a/src/features/saved/savedItems.ts b/src/features/saved/savedItems.ts
+index e9e8b28..ff27185 100644
+--- a/src/features/saved/savedItems.ts
++++ b/src/features/saved/savedItems.ts
+@@ -1,4 +1,4 @@
+-import { toDollars } from '../../utils/legacyFormat';
++const toDollars = (cents: number) => cents / 100;
+ 
+ /** One entry in the "Saved for later" list, as stored on the device. */
+ export interface SavedItem {
+diff --git a/src/utils/legacyFormat.test.ts b/src/utils/legacyFormat.test.ts
+deleted file mode 100644
+index 7223163..0000000
+--- a/src/utils/legacyFormat.test.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-import { describe, expect, it } from 'vitest';
+-import { formatPrice, toDollars } from './legacyFormat';
+-
+-describe('formatPrice', () => {
+-  it('writes dollars with two decimals and thousands separators', () => {
+-    expect(formatPrice(12.5)).toBe('$12.50');
+-    expect(formatPrice(1234.5)).toBe('$1,234.50');
+-    expect(formatPrice(0)).toBe('$0.00');
+-  });
+-});
+-
+-describe('toDollars', () => {
+-  it('divides cents by a hundred', () => {
+-    expect(toDollars(2999)).toBe(29.99);
+-  });
+-});
+diff --git a/src/utils/legacyFormat.ts b/src/utils/legacyFormat.ts
+deleted file mode 100644
+index 72d3d97..0000000
+--- a/src/utils/legacyFormat.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-/**
+- * Dollar-based helpers from before shop-api moved to cents (v2). Still used by
+- * the saved-items list, its analytics event and the order history; new code formats cents with
+- * `formatMoney` from `utils/money`.
+- */
+-
+-/** 1234.5 → "$1,234.50". */
+-export function formatPrice(dollars: number): string {
+-  const [whole, fraction] = dollars.toFixed(2).split('.');
+-  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fraction}`;
+-}
+-
+-/** Cents from the API → dollars for the helpers above. */
+-export function toDollars(cents: number): number {
+-  return cents / 100;
+-}

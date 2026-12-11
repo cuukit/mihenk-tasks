@@ -1,0 +1,15 @@
+id: fe-real-06
+title: "useController disabled field is included in handleSubmit data after reset() (since 7.75.0)"
+fixture: react-hook-form
+base: 6864846a29076d83d9d15c0925d0e71d9046d020
+set: dev
+tags: { complexity: low, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["npx", "jest", "--config", "./scripts/jest/jest.config.js", "src/__tests__/useForm", "src/__tests__/useController.test.tsx", "src/__tests__/useFormState.test.tsx", "--testPathIgnorePatterns", "/node_modules/", "useForm/reset\\.test\\.tsx$"]
+grade:
+  hidden: ["npx", "jest", "--config", "./scripts/jest/jest.config.js", "src/__tests__/useForm/reset.test.tsx"]
+gate:
+  - ["npx", "tsc", "--noEmit"]
+  - ["npx", "eslint", "src/logic"]
+  - ["npx", "jest", "--config", "./scripts/jest/jest.config.js"]

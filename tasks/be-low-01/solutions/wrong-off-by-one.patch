@@ -1,0 +1,13 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/util/pagination.js b/src/util/pagination.js
+index e43dd01..390bdb5 100644
+--- a/src/util/pagination.js
++++ b/src/util/pagination.js
+@@ -25,6 +25,6 @@ export function paginate(items, { page, limit }) {
+     page,
+     limit,
+     total: items.length,
+-    hasMore: pageItems.length === limit,
++    hasMore: offset + limit <= items.length,
+   };
+ }

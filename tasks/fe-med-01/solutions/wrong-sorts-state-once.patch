@@ -1,0 +1,197 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/components/Table.css b/src/components/Table.css
+index be13d21..65c59f7 100644
+--- a/src/components/Table.css
++++ b/src/components/Table.css
+@@ -5,3 +5,4 @@
+ .table__cell--end { text-align: end !important; }
+ .table__empty { text-align: center; color: var(--muted); padding: 2rem; }
+ .table input { width: 100%; min-width: 4rem; }
++.table__sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+diff --git a/src/components/Table.tsx b/src/components/Table.tsx
+index 5907b33..d811f08 100644
+--- a/src/components/Table.tsx
++++ b/src/components/Table.tsx
+@@ -6,6 +6,12 @@ export interface Column<T> {
+   header: ReactNode;
+   cell: (row: T) => ReactNode;
+   align?: 'start' | 'end';
++  sortable?: boolean;
++}
++
++export interface TableSort {
++  key: string;
++  direction: 'ascending' | 'descending';
+ }
+ 
+ interface TableProps<T> {
+@@ -14,17 +20,42 @@ interface TableProps<T> {
+   rows: T[];
+   rowKey: (row: T) => string;
+   emptyMessage?: string;
++  /** Controlled sorting: the table only renders the state, the owner sorts the rows. */
++  sort?: TableSort | null;
++  onSortChange?: (key: string) => void;
+ }
+ 
+-export function Table<T>({ caption, columns, rows, rowKey, emptyMessage = 'Nothing to show.' }: TableProps<T>) {
++export function Table<T>({
++  caption,
++  columns,
++  rows,
++  rowKey,
++  emptyMessage = 'Nothing to show.',
++  sort = null,
++  onSortChange,
++}: TableProps<T>) {
+   return (
+     <table className="table">
+       <caption className="table__caption">{caption}</caption>
+       <thead>
+         <tr>
+           {columns.map((column) => (
+-            <th key={column.key} scope="col" className={column.align === 'end' ? 'table__cell--end' : undefined}>
+-              {column.header}
++            <th
++              key={column.key}
++              scope="col"
++              className={column.align === 'end' ? 'table__cell--end' : undefined}
++              aria-sort={column.sortable ? (sort?.key === column.key ? sort.direction : 'none') : undefined}
++            >
++              {column.sortable && onSortChange ? (
++                <button type="button" className="table__sort" onClick={() => onSortChange(column.key)}>
++                  {column.header}
++                  {sort?.key === column.key && (
++                    <span aria-hidden="true">{sort.direction === 'ascending' ? ' ↑' : ' ↓'}</span>
++                  )}
++                </button>
++              ) : (
++                column.header
++              )}
+             </th>
+           ))}
+         </tr>
+diff --git a/src/features/admin/AdminProductsPage.tsx b/src/features/admin/AdminProductsPage.tsx
+index 9eb249f..7fd3b37 100644
+--- a/src/features/admin/AdminProductsPage.tsx
++++ b/src/features/admin/AdminProductsPage.tsx
+@@ -9,6 +9,7 @@ import { Table, type Column } from '../../components/Table';
+ import { useToast } from '../../components/Toast';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
++import { sortBy, useSort } from '../../hooks/useSort';
+ import { formatDate } from '../../utils/dates';
+ import { formatMoney } from '../../utils/money';
+ import { stockLevel } from '../../utils/stock';
+@@ -17,6 +18,17 @@ import { draftToPatch, toDraft, type ProductDraft } from './productDraft';
+ import { StockImport } from './StockImport';
+ import './admin.css';
+ 
++type SortKey = 'name' | 'price' | 'stock' | 'updated';
++
++const SORT_ACCESSORS: Record<SortKey, (p: Product) => string | number> = {
++  name: (p) => p.name,
++  price: (p) => p.price,
++  stock: (p) => p.stock,
++  updated: (p) => new Date(p.updatedAt).getTime(),
++};
++
++const isSortKey = (key: string): key is SortKey => key in SORT_ACCESSORS;
++
+ export function AdminProductsPage() {
+   const api = useApi();
+   const toast = useToast();
+@@ -26,6 +38,7 @@ export function AdminProductsPage() {
+   const [hiding, setHiding] = useState<Product | null>(null);
+   const [lowStockOnly, setLowStockOnly] = useState(false);
+   const lowStockId = useId();
++  const sorting = useSort<SortKey>();
+   useDocumentTitle('Manage products');
+ 
+   const replace = useCallback(
+@@ -88,22 +101,24 @@ export function AdminProductsPage() {
+     );
+ 
+   const columns: Column<Product>[] = [
+-    { key: 'name', header: 'Name', cell: (p) => (editing(p) ? field('name', 'Name') : p.name) },
++    { key: 'name', header: 'Name', sortable: true, cell: (p) => (editing(p) ? field('name', 'Name') : p.name) },
+     { key: 'category', header: 'Category', cell: (p) => p.category.charAt(0).toUpperCase() + p.category.slice(1) },
+     {
+       key: 'price',
+       header: 'Price',
+       align: 'end',
++      sortable: true,
+       cell: (p) => (editing(p) ? field('price', 'Price', 'decimal') : formatMoney(p.price)),
+     },
+     {
+       key: 'stock',
+       header: 'Stock',
+       align: 'end',
++      sortable: true,
+       cell: (p) => (editing(p) ? field('stock', 'Stock', 'numeric') : p.stock),
+     },
+     { key: 'status', header: 'Status', cell: (p) => (p.active ? 'Active' : 'Hidden') },
+-    { key: 'updated', header: 'Updated', cell: (p) => formatDate(p.updatedAt) },
++    { key: 'updated', header: 'Updated', sortable: true, cell: (p) => formatDate(p.updatedAt) },
+     {
+       key: 'actions',
+       header: 'Actions',
+@@ -156,6 +171,15 @@ export function AdminProductsPage() {
+         rows={lowStockOnly ? state.data.filter((p) => stockLevel(p.stock) !== 'in') : state.data}
+         rowKey={(p) => p.id}
+         emptyMessage={lowStockOnly ? 'Nothing is running low.' : 'No products yet.'}
++        sort={sorting.sortBy}
++        onSortChange={(key) => {
++          if (!isSortKey(key)) return;
++          const direction: 'ascending' | 'descending' =
++            sorting.sortBy?.key === key && sorting.sortBy.direction === 'ascending' ? 'descending' : 'ascending';
++          sorting.toggle(key);
++          // Sort the loaded list once; no need to sort again on every render.
++          setProducts((list) => sortBy(list, { key, direction }, SORT_ACCESSORS));
++        }}
+       />
+       <Modal
+         open={hiding !== null}
+diff --git a/src/hooks/useSort.ts b/src/hooks/useSort.ts
+new file mode 100644
+index 0000000..6344506
+--- /dev/null
++++ b/src/hooks/useSort.ts
+@@ -0,0 +1,37 @@
++import { useCallback, useState } from 'react';
++
++export type SortDirection = 'ascending' | 'descending';
++
++export interface SortBy<K extends string> {
++  key: K;
++  direction: SortDirection;
++}
++
++/** Spreadsheet-style sort state: first click ascending, the next one flips it. */
++export function useSort<K extends string>() {
++  const [sortBy, setSortBy] = useState<SortBy<K> | null>(null);
++  const toggle = useCallback((key: K) => {
++    setSortBy((current) => ({
++      key,
++      direction: current?.key === key && current.direction === 'ascending' ? 'descending' : 'ascending',
++    }));
++  }, []);
++  return { sortBy, toggle };
++}
++
++export function sortBy<T, K extends string>(
++  rows: T[],
++  sort: SortBy<K> | null,
++  accessors: Record<K, (row: T) => string | number>,
++): T[] {
++  if (!sort) return rows;
++  const get = accessors[sort.key];
++  const sign = sort.direction === 'ascending' ? 1 : -1;
++  const collator = new Intl.Collator(undefined, { sensitivity: 'base' });
++  return [...rows].sort((a, b) => {
++    const x = get(a);
++    const y = get(b);
++    const result = typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y));
++    return sign * result;
++  });
++}

@@ -1,0 +1,62 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/util/pagination.js b/src/util/pagination.js
+index e43dd01..3ad32b1 100644
+--- a/src/util/pagination.js
++++ b/src/util/pagination.js
+@@ -1,4 +1,4 @@
+-import { ValidationError } from '../http/errors.js';
++import { AppError, ValidationError } from '../http/errors.js';
+ 
+ export function parsePagination(query, { defaultLimit, maxLimit }) {
+   const page = query.page === undefined ? 1 : Number(query.page);
+@@ -10,21 +10,48 @@ export function parsePagination(query, { defaultLimit, maxLimit }) {
+   if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
+     details.push({ field: 'limit', message: `must be an integer between 1 and ${maxLimit}` });
+   }
++  if (query.cursor !== undefined && query.page !== undefined) {
++    details.push({ field: 'cursor', message: 'cannot be combined with page' });
++  }
+   if (details.length > 0) {
+     throw new ValidationError('Invalid pagination parameters', details);
+   }
+-  return { page, limit };
++  return query.cursor === undefined ? { page, limit } : { page, limit, cursor: query.cursor };
+ }
+ 
++const invalidCursor = () => new AppError(400, 'INVALID_CURSOR', 'The cursor is not valid');
++
++function decodeCursor(cursor) {
++  try {
++    const id = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')).after;
++    if (typeof id !== 'string') throw invalidCursor();
++    return id;
++  } catch {
++    throw invalidCursor();
++  }
++}
++
++const cursorAfter = (item) => Buffer.from(JSON.stringify({ after: item.id ?? item.code })).toString('base64url');
++
+ // `items` must already be filtered and sorted.
+-export function paginate(items, { page, limit }) {
++export function paginate(items, { page, limit, cursor }) {
++  if (cursor !== undefined) {
++    const after = decodeCursor(cursor);
++    const index = items.findIndex((item) => (item.id ?? item.code) === after);
++    if (index === -1) throw invalidCursor();
++    const pageItems = items.slice(index + 1, index + 1 + limit);
++    const more = index + 1 + limit < items.length;
++    return { items: pageItems, limit, total: items.length, nextCursor: more ? cursorAfter(pageItems.at(-1)) : null };
++  }
+   const offset = (page - 1) * limit;
+   const pageItems = items.slice(offset, offset + limit);
++  const more = offset + limit < items.length;
+   return {
+     items: pageItems,
+     page,
+     limit,
+     total: items.length,
+     hasMore: pageItems.length === limit,
++    nextCursor: more && pageItems.length > 0 ? cursorAfter(pageItems.at(-1)) : null,
+   };
+ }

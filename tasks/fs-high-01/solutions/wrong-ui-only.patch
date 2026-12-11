@@ -1,0 +1,217 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-high-01 wrong-ui-only
+diff --git a/web/src/components/BulkStatusBar.tsx b/web/src/components/BulkStatusBar.tsx
+new file mode 100644
+index 0000000..ac91e3f
+--- /dev/null
++++ b/web/src/components/BulkStatusBar.tsx
+@@ -0,0 +1,69 @@
++import { useState } from 'react';
++import { STATUS_LABELS } from '../../../shared/status.ts';
++import { STATUSES, type Status } from '../../../shared/types.ts';
++
++export interface BulkStatusResult {
++  updated: number[];
++  failed: number[];
++}
++import { useApi } from '../api/ApiContext.tsx';
++import { plural } from '../lib/format.ts';
++import { ErrorMessage } from './ErrorMessage.tsx';
++
++export function bulkResultText(result: BulkStatusResult): string {
++  const updated = `Updated ${plural(result.updated.length, 'ticket', 'tickets')}.`;
++  return result.failed.length > 0 ? `${updated} ${result.failed.length} could not be updated.` : updated;
++}
++
++interface BulkStatusBarProps {
++  selected: number[];
++  onDone(result: BulkStatusResult): void;
++}
++
++export function BulkStatusBar({ selected, onDone }: BulkStatusBarProps) {
++  const api = useApi();
++  const [status, setStatus] = useState<Status>('in_progress');
++  const [busy, setBusy] = useState(false);
++  const [failure, setFailure] = useState<unknown>();
++
++  async function apply() {
++    setBusy(true);
++    setFailure(undefined);
++    try {
++      const result: BulkStatusResult = { updated: [], failed: [] };
++      for (const id of selected) {
++        try {
++          await api.updateTicket(id, { status });
++          result.updated.push(id);
++        } catch {
++          result.failed.push(id);
++        }
++      }
++      onDone(result);
++    } catch (error) {
++      setFailure(error);
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  return (
++    <div className="bulk-bar">
++      <span>{selected.length} selected</span>
++      <label>
++        New status
++        <select value={status} onChange={(event) => setStatus(event.target.value as Status)}>
++          {STATUSES.map((value) => (
++            <option key={value} value={value}>
++              {STATUS_LABELS[value]}
++            </option>
++          ))}
++        </select>
++      </label>
++      <button type="button" onClick={apply} disabled={busy}>
++        Apply
++      </button>
++      {failure !== undefined && <ErrorMessage error={failure} />}
++    </div>
++  );
++}
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..d0db268 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -7,10 +7,24 @@ import { PriorityBadge } from './PriorityBadge.tsx';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
+-export function TicketRow({ ticket }: { ticket: TicketSummary }) {
++interface TicketRowProps {
++  ticket: TicketSummary;
++  selected: boolean;
++  onSelect(selected: boolean): void;
++}
++
++export function TicketRow({ ticket, selected, onSelect }: TicketRowProps) {
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+     <tr>
++      <td>
++        <input
++          type="checkbox"
++          aria-label={`Select ${ticket.title}`}
++          checked={selected}
++          onChange={(event) => onSelect(event.target.checked)}
++        />
++      </td>
+       <td className="ticket-title">
+         <Link to={`/tickets/${ticket.id}`}>{ticket.title}</Link>
+         <LabelList labels={ticket.labels} />
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..88b8f13 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -1,11 +1,20 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
+ import { TicketRow } from './TicketRow.tsx';
+ 
+-export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
++interface TicketTableProps {
++  tickets: TicketSummary[];
++  selected: ReadonlySet<number>;
++  onSelect(id: number, selected: boolean): void;
++}
++
++export function TicketTable({ tickets, selected, onSelect }: TicketTableProps) {
+   return (
+     <table className="tickets" aria-label="Tickets">
+       <thead>
+         <tr>
++          <th scope="col">
++            <span className="visually-hidden">Selected</span>
++          </th>
+           <th scope="col">Title</th>
+           <th scope="col">Status</th>
+           <th scope="col">Priority</th>
+@@ -16,7 +25,12 @@ export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
+       </thead>
+       <tbody>
+         {tickets.map((ticket) => (
+-          <TicketRow key={ticket.id} ticket={ticket} />
++          <TicketRow
++            key={ticket.id}
++            ticket={ticket}
++            selected={selected.has(ticket.id)}
++            onSelect={(value) => onSelect(ticket.id, value)}
++          />
+         ))}
+       </tbody>
+     </table>
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..41bf703 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -4,6 +4,7 @@ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { Pagination } from '../components/Pagination.tsx';
++import { BulkStatusBar, bulkResultText } from '../components/BulkStatusBar.tsx';
+ import { TicketFilters } from '../components/TicketFilters.tsx';
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
+@@ -13,6 +14,17 @@ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+   const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  const [selected, setSelected] = useState<Set<number>>(new Set());
++  const [notice, setNotice] = useState<string>();
++
++  function select(id: number, value: boolean) {
++    setSelected((current) => {
++      const next = new Set(current);
++      if (value) next.add(id);
++      else next.delete(id);
++      return next;
++    });
++  }
+ 
+   return (
+     <section className="ticket-list">
+@@ -30,11 +42,25 @@ export function TicketListPage() {
+ 
+       <TicketFilters value={query} onChange={setQuery} />
+ 
++      {selected.size > 0 && (
++        <BulkStatusBar
++          selected={[...selected]}
++          onDone={(result) => {
++            setSelected(new Set());
++            setNotice(bulkResultText(result));
++            tickets.reload();
++          }}
++        />
++      )}
++      <p className="notice" role="status">
++        {notice}
++      </p>
++
+       {tickets.status === 'error' && <ErrorMessage error={tickets.error} />}
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+ 
+       {tickets.data && tickets.data.items.length === 0 && <p className="empty">No tickets match these filters.</p>}
+-      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} />}
++      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} selected={selected} onSelect={select} />}
+       {tickets.data && (
+         <Pagination
+           page={tickets.data.page}
+diff --git a/web/src/styles.css b/web/src/styles.css
+index 64c70ff..349a0a0 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -38,6 +38,9 @@ table.tickets th, table.tickets td { text-align: left; padding: 0.5rem; border-b
+ .labels { display: flex; gap: 0.25rem; list-style: none; padding: 0; margin: 0.25rem 0 0; }
+ .label { font-size: 0.75rem; padding: 0 0.4rem; border-radius: 4px; background: #e8eefc; }
+ 
++.bulk-bar { display: flex; gap: 0.75rem; align-items: center; padding: 0.5rem; background: #e8eefc; border-radius: 6px; }
++.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
++
+ .pagination { display: flex; gap: 1rem; align-items: center; justify-content: center; margin: 1rem 0; }
+ 
+ .field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 1rem; max-width: 36rem; }

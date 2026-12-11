@@ -1,0 +1,23 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..d9fb8bf 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -19,13 +19,8 @@ export function computeTotals(lines: CartLine[]): CartTotals {
+   if (itemCount === 0) {
+     return { itemCount, subtotal: 0, shipping: 0, total: 0, freeShippingRemaining: FREE_SHIPPING_THRESHOLD };
+   }
+-  const freeShipping = subtotal > FREE_SHIPPING_THRESHOLD;
+-  const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
+-  return {
+-    itemCount,
+-    subtotal,
+-    shipping,
+-    total: subtotal + shipping,
+-    freeShippingRemaining: Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal),
+-  };
++  // One source of truth: the cart ships free exactly when nothing is left to reach the threshold.
++  const freeShippingRemaining = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
++  const shipping = freeShippingRemaining === 0 ? 0 : SHIPPING_FLAT_RATE;
++  return { itemCount, subtotal, shipping, total: subtotal + shipping, freeShippingRemaining };
+ }

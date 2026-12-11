@@ -1,0 +1,54 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-02 wrong-export-ignores-order
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..44ad7c1 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -1,5 +1,5 @@
+ import { UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
+-import type { Ticket, TicketSummary } from '../../../../shared/types.ts';
++import type { Priority, Ticket, TicketSummary } from '../../../../shared/types.ts';
+ import type { TicketFilter, TicketRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
+ 
+@@ -7,11 +7,16 @@ type Comparator = (a: Ticket, b: Ticket) => number;
+ 
+ const byId: Comparator = (a, b) => a.id - b.id;
+ 
++/** Lower is more urgent. */
++const PRIORITY_RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
++
+ const COMPARATORS: Record<SortKey, Comparator> = {
+   newest: (a, b) => b.createdAt.localeCompare(a.createdAt) || -byId(a, b),
+   oldest: (a, b) => a.createdAt.localeCompare(b.createdAt) || byId(a, b),
+   updated: (a, b) => b.updatedAt.localeCompare(a.updatedAt) || -byId(a, b),
+   sla: (a, b) => a.slaDueAt.localeCompare(b.slaDueAt) || byId(a, b),
++  priority: (a, b) =>
++    PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.createdAt.localeCompare(b.createdAt) || byId(a, b),
+ };
+ 
+ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+diff --git a/shared/query.ts b/shared/query.ts
+index 9974d7f..c0fa909 100644
+--- a/shared/query.ts
++++ b/shared/query.ts
+@@ -3,7 +3,7 @@ import { PRIORITIES, STATUSES } from './types.ts';
+ import type { Priority, Status } from './types.ts';
+ import type { FieldErrors, ValidationResult } from './validation.ts';
+ 
+-export const SORT_KEYS = ['newest', 'oldest', 'updated', 'sla'] as const;
++export const SORT_KEYS = ['newest', 'oldest', 'updated', 'sla', 'priority'] as const;
+ export type SortKey = (typeof SORT_KEYS)[number];
+ 
+ export const DEFAULT_SORT: SortKey = 'newest';
+diff --git a/web/src/components/TicketFilters.tsx b/web/src/components/TicketFilters.tsx
+index 030a7be..a263675 100644
+--- a/web/src/components/TicketFilters.tsx
++++ b/web/src/components/TicketFilters.tsx
+@@ -10,6 +10,7 @@ const SORT_LABELS: Record<SortKey, string> = {
+   oldest: 'Oldest first',
+   updated: 'Recently updated',
+   sla: 'SLA target, soonest first',
++  priority: 'Priority, most urgent first',
+ };
+ 
+ interface TicketFiltersProps {

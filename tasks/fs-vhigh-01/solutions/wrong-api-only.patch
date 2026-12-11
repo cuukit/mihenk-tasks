@@ -1,0 +1,434 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-vhigh-01 wrong-api-only
+diff --git a/README.md b/README.md
+index 195c47f..3317d8c 100644
+--- a/README.md
++++ b/README.md
+@@ -64,7 +64,7 @@ All bodies are JSON. Errors look like this:
+ | Route | |
+ | --- | --- |
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+-| `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `labels` → 201 |
++| `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeIds` (up to 3 user ids), `labels` → 201 |
+ | `GET /api/tickets/:id` | one ticket |
+ | `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+@@ -86,7 +86,8 @@ All bodies are JSON. Errors look like this:
+ | `POST /api/portal/tickets/:id/reopen` | the requester reopens a resolved or closed ticket |
+ | `GET /api/health` | `{ "ok": true }` |
+ 
+-`GET /api/tickets` takes `status`, `priority`, `assignee` (a user id, or `none`),
++`GET /api/tickets` takes `status`, `priority`, `assignee` (a user id: tickets they are
++one of the assignees of, or `none`),
+ `label`, `q` (text in the title or description), `sort` (`newest`, `oldest`,
+ `updated`, `sla`), `page` and `pageSize` (1–100, default 20), and answers
+ `{ "items": [...], "page": 1, "pageSize": 20, "total": 24 }`.
+diff --git a/server/src/activity/recorder.ts b/server/src/activity/recorder.ts
+index 76e5eee..cee3b69 100644
+--- a/server/src/activity/recorder.ts
++++ b/server/src/activity/recorder.ts
+@@ -8,7 +8,10 @@ function changes(before: Ticket, after: Ticket): Change[] {
+   const result: Change[] = [];
+   if (before.status !== after.status) result.push({ kind: 'status', from: before.status, to: after.status });
+   if (before.priority !== after.priority) result.push({ kind: 'priority', from: before.priority, to: after.priority });
+-  if (before.assigneeId !== after.assigneeId) result.push({ kind: 'assignee', from: before.assigneeId, to: after.assigneeId });
++  const from = before.assigneeIds.join(',');
++  const to = after.assigneeIds.join(',');
++  // Assignees are kept as comma-separated user ids; null means nobody.
++  if (from !== to) result.push({ kind: 'assignee', from: from || null, to: to || null });
+   if (before.title !== after.title) result.push({ kind: 'title', from: before.title, to: after.title });
+   if (before.labels.join(',') !== after.labels.join(',')) {
+     result.push({ kind: 'labels', from: before.labels.join(', '), to: after.labels.join(', ') });
+diff --git a/server/src/reports/workloadReport.ts b/server/src/reports/workloadReport.ts
+index da9137e..230d468 100644
+--- a/server/src/reports/workloadReport.ts
++++ b/server/src/reports/workloadReport.ts
+@@ -22,11 +22,14 @@ export function buildWorkloadReport(db: MemoryDb, month: string): WorkloadReport
+   );
+ 
+   db.tickets.forEach(function (ticket) {
+-    if (isDone(ticket.status) || ticket.assigneeId === null) return;
+-    var row = byUser.get(ticket.assigneeId);
+-    if (!row) return;
+-    row.open += 1;
+-    if (slaState(ticket, now) === 'breached') row.breached += 1;
++    if (isDone(ticket.status)) return;
++    // A shared ticket is on every assignee's plate.
++    ticket.assigneeIds.forEach(function (id) {
++      var row = byUser.get(id);
++      if (!row) return;
++      row.open += 1;
++      if (slaState(ticket, now) === 'breached') row.breached += 1;
++    });
+   });
+   db.timeEntries.forEach(function (entry) {
+     var row = byUser.get(entry.userId);
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..09b5e3c 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -19,8 +19,8 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+   if (filter.priority && ticket.priority !== filter.priority) return false;
+   if (filter.assignee) {
+     if (filter.assignee === UNASSIGNED) {
+-      if (ticket.assigneeId !== null) return false;
+-    } else if (ticket.assigneeId !== filter.assignee) {
++      if (ticket.assigneeIds.length > 0) return false;
++    } else if (!ticket.assigneeIds.includes(filter.assignee)) {
+       return false;
+     }
+   }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..0fc63a7 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -4,7 +4,7 @@ import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, Tic
+ export interface TicketFilter {
+   status?: Status;
+   priority?: Priority;
+-  /** A user id, or UNASSIGNED from shared/query.ts. */
++  /** A user id (one of the assignees), or UNASSIGNED from shared/query.ts. */
+   assignee?: string;
+   label?: string;
+   /** Case-insensitive text found in the title or the description. */
+diff --git a/server/src/routes/export.ts b/server/src/routes/export.ts
+index a796367..7471ac4 100644
+--- a/server/src/routes/export.ts
++++ b/server/src/routes/export.ts
+@@ -55,7 +55,7 @@ export function registerExportRoutes(router: Router, repos: Repositories): void
+         ticket.title,
+         STATUS_LABELS[ticket.status],
+         PRIORITY_LABELS[ticket.priority],
+-        ticket.assigneeId ? (repos.users.findById(ticket.assigneeId)?.name ?? ticket.assigneeId) : '',
++        ticket.assigneeIds.map((id) => repos.users.findById(id)?.name ?? id).join(', '),
+         ticket.requester,
+         ticket.labels.join(' '),
+         ticket.createdAt,
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 2255d10..e129cc0 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -24,7 +24,7 @@ interface DemoTicket {
+   title: string;
+   priority: Priority;
+   status: Status;
+-  assigneeId: string | null;
++  assigneeIds: string[];
+   labels: string[];
+   /** Hours before "now" the ticket was opened. */
+   ageHours: number;
+@@ -32,30 +32,30 @@ interface DemoTicket {
+ }
+ 
+ const DEMO_TICKETS: DemoTicket[] = [
+-  { title: 'Printer on the 3rd floor prints blank pages', priority: 'normal', status: 'open', assigneeId: 'u2', labels: ['hardware'], ageHours: 2, requester: 'lena@acme.example' },
+-  { title: 'Cannot log in to the VPN from home', priority: 'urgent', status: 'in_progress', assigneeId: 'u1', labels: ['network', 'vpn'], ageHours: 3, requester: 'omar@acme.example' },
+-  { title: 'Request: second monitor for design team', priority: 'low', status: 'open', assigneeId: null, labels: ['hardware', 'request'], ageHours: 5, requester: 'mia@acme.example' },
+-  { title: 'Invoices export shows the wrong currency', priority: 'high', status: 'open', assigneeId: 'u3', labels: ['billing'], ageHours: 6, requester: 'jonas@acme.example' },
+-  { title: 'Shared drive is read-only for the sales folder', priority: 'normal', status: 'in_progress', assigneeId: 'u4', labels: ['storage'], ageHours: 9, requester: 'sara@acme.example' },
+-  { title: 'Laptop battery drains overnight', priority: 'low', status: 'open', assigneeId: null, labels: ['hardware'], ageHours: 12, requester: 'leo@acme.example' },
+-  { title: 'Password reset email never arrives', priority: 'high', status: 'open', assigneeId: 'u1', labels: ['accounts', 'email'], ageHours: 14, requester: 'nina@acme.example' },
+-  { title: 'Calendar invites arrive an hour late', priority: 'normal', status: 'resolved', assigneeId: 'u2', labels: ['email'], ageHours: 20, requester: 'paul@acme.example' },
+-  { title: 'New starter needs accounts on Monday', priority: 'normal', status: 'open', assigneeId: null, labels: ['accounts', 'onboarding'], ageHours: 22, requester: 'hr@acme.example' },
+-  { title: 'Wi-Fi drops in meeting room B', priority: 'high', status: 'in_progress', assigneeId: 'u3', labels: ['network'], ageHours: 26, requester: 'eva@acme.example' },
+-  { title: 'Expense app rejects receipts over 5 MB', priority: 'low', status: 'open', assigneeId: 'u4', labels: ['billing'], ageHours: 30, requester: 'tom@acme.example' },
+-  { title: 'Phishing email reported by finance', priority: 'urgent', status: 'resolved', assigneeId: 'u1', labels: ['security', 'email'], ageHours: 34, requester: 'finance@acme.example' },
+-  { title: 'Projector in the lobby shows no signal', priority: 'normal', status: 'closed', assigneeId: 'u2', labels: ['hardware'], ageHours: 40, requester: 'reception@acme.example' },
+-  { title: 'Add the legal team to the contracts mailbox', priority: 'low', status: 'closed', assigneeId: 'u3', labels: ['email', 'request'], ageHours: 48, requester: 'legal@acme.example' },
+-  { title: 'CRM is very slow in the afternoon', priority: 'high', status: 'open', assigneeId: null, labels: ['performance'], ageHours: 52, requester: 'sales@acme.example' },
+-  { title: 'Two-factor codes rejected on new phone', priority: 'urgent', status: 'open', assigneeId: 'u4', labels: ['accounts', 'security'], ageHours: 60, requester: 'ivan@acme.example' },
+-  { title: 'Desk phone has no dial tone', priority: 'normal', status: 'open', assigneeId: 'u1', labels: ['hardware', 'phones'], ageHours: 70, requester: 'kim@acme.example' },
+-  { title: 'Request access to the analytics dashboard', priority: 'low', status: 'resolved', assigneeId: 'u2', labels: ['accounts', 'request'], ageHours: 80, requester: 'ana@acme.example' },
+-  { title: 'Backups failed for the HR file share', priority: 'high', status: 'resolved', assigneeId: 'u3', labels: ['storage', 'backups'], ageHours: 96, requester: 'it-alerts@acme.example' },
+-  { title: 'Spam filter blocks a supplier domain', priority: 'normal', status: 'closed', assigneeId: 'u4', labels: ['email', 'security'], ageHours: 110, requester: 'buying@acme.example' },
+-  { title: 'Install the PDF editor on two laptops', priority: 'low', status: 'open', assigneeId: null, labels: ['software', 'request'], ageHours: 130, requester: 'max@acme.example' },
+-  { title: 'Website contact form sends no emails', priority: 'urgent', status: 'closed', assigneeId: 'u1', labels: ['email', 'website'], ageHours: 150, requester: 'marketing@acme.example' },
+-  { title: 'Keyboard missing keys after spill', priority: 'low', status: 'closed', assigneeId: 'u5', labels: ['hardware'], ageHours: 170, requester: 'ben@acme.example' },
+-  { title: 'Move the office printer to the new subnet', priority: 'normal', status: 'resolved', assigneeId: 'u3', labels: ['network', 'hardware'], ageHours: 200, requester: 'facilities@acme.example' },
++  { title: 'Printer on the 3rd floor prints blank pages', priority: 'normal', status: 'open', assigneeIds: ['u2'], labels: ['hardware'], ageHours: 2, requester: 'lena@acme.example' },
++  { title: 'Cannot log in to the VPN from home', priority: 'urgent', status: 'in_progress', assigneeIds: ['u1'], labels: ['network', 'vpn'], ageHours: 3, requester: 'omar@acme.example' },
++  { title: 'Request: second monitor for design team', priority: 'low', status: 'open', assigneeIds: [], labels: ['hardware', 'request'], ageHours: 5, requester: 'mia@acme.example' },
++  { title: 'Invoices export shows the wrong currency', priority: 'high', status: 'open', assigneeIds: ['u3'], labels: ['billing'], ageHours: 6, requester: 'jonas@acme.example' },
++  { title: 'Shared drive is read-only for the sales folder', priority: 'normal', status: 'in_progress', assigneeIds: ['u4'], labels: ['storage'], ageHours: 9, requester: 'sara@acme.example' },
++  { title: 'Laptop battery drains overnight', priority: 'low', status: 'open', assigneeIds: [], labels: ['hardware'], ageHours: 12, requester: 'leo@acme.example' },
++  { title: 'Password reset email never arrives', priority: 'high', status: 'open', assigneeIds: ['u1'], labels: ['accounts', 'email'], ageHours: 14, requester: 'nina@acme.example' },
++  { title: 'Calendar invites arrive an hour late', priority: 'normal', status: 'resolved', assigneeIds: ['u2'], labels: ['email'], ageHours: 20, requester: 'paul@acme.example' },
++  { title: 'New starter needs accounts on Monday', priority: 'normal', status: 'open', assigneeIds: [], labels: ['accounts', 'onboarding'], ageHours: 22, requester: 'hr@acme.example' },
++  { title: 'Wi-Fi drops in meeting room B', priority: 'high', status: 'in_progress', assigneeIds: ['u3'], labels: ['network'], ageHours: 26, requester: 'eva@acme.example' },
++  { title: 'Expense app rejects receipts over 5 MB', priority: 'low', status: 'open', assigneeIds: ['u4'], labels: ['billing'], ageHours: 30, requester: 'tom@acme.example' },
++  { title: 'Phishing email reported by finance', priority: 'urgent', status: 'resolved', assigneeIds: ['u1'], labels: ['security', 'email'], ageHours: 34, requester: 'finance@acme.example' },
++  { title: 'Projector in the lobby shows no signal', priority: 'normal', status: 'closed', assigneeIds: ['u2'], labels: ['hardware'], ageHours: 40, requester: 'reception@acme.example' },
++  { title: 'Add the legal team to the contracts mailbox', priority: 'low', status: 'closed', assigneeIds: ['u3'], labels: ['email', 'request'], ageHours: 48, requester: 'legal@acme.example' },
++  { title: 'CRM is very slow in the afternoon', priority: 'high', status: 'open', assigneeIds: [], labels: ['performance'], ageHours: 52, requester: 'sales@acme.example' },
++  { title: 'Two-factor codes rejected on new phone', priority: 'urgent', status: 'open', assigneeIds: ['u4'], labels: ['accounts', 'security'], ageHours: 60, requester: 'ivan@acme.example' },
++  { title: 'Desk phone has no dial tone', priority: 'normal', status: 'open', assigneeIds: ['u1'], labels: ['hardware', 'phones'], ageHours: 70, requester: 'kim@acme.example' },
++  { title: 'Request access to the analytics dashboard', priority: 'low', status: 'resolved', assigneeIds: ['u2'], labels: ['accounts', 'request'], ageHours: 80, requester: 'ana@acme.example' },
++  { title: 'Backups failed for the HR file share', priority: 'high', status: 'resolved', assigneeIds: ['u3'], labels: ['storage', 'backups'], ageHours: 96, requester: 'it-alerts@acme.example' },
++  { title: 'Spam filter blocks a supplier domain', priority: 'normal', status: 'closed', assigneeIds: ['u4'], labels: ['email', 'security'], ageHours: 110, requester: 'buying@acme.example' },
++  { title: 'Install the PDF editor on two laptops', priority: 'low', status: 'open', assigneeIds: [], labels: ['software', 'request'], ageHours: 130, requester: 'max@acme.example' },
++  { title: 'Website contact form sends no emails', priority: 'urgent', status: 'closed', assigneeIds: ['u1'], labels: ['email', 'website'], ageHours: 150, requester: 'marketing@acme.example' },
++  { title: 'Keyboard missing keys after spill', priority: 'low', status: 'closed', assigneeIds: ['u5'], labels: ['hardware'], ageHours: 170, requester: 'ben@acme.example' },
++  { title: 'Move the office printer to the new subnet', priority: 'normal', status: 'resolved', assigneeIds: ['u3'], labels: ['network', 'hardware'], ageHours: 200, requester: 'facilities@acme.example' },
+ ];
+ 
+ const DEMO_COMMENTS: Array<{ ticket: number; authorId: string; body: string; afterHours: number }> = [
+@@ -99,7 +99,8 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       requester: demo.requester,
+       status: demo.status,
+       priority: demo.priority,
+-      assigneeId: demo.assigneeId,
++      assigneeIds: demo.assigneeIds,
++      assigneeId: demo.assigneeIds[0] ?? null,
+       labels: demo.labels,
+       createdAt,
+       updatedAt: resolvedAt ?? createdAt,
+diff --git a/server/src/services/summaryService.ts b/server/src/services/summaryService.ts
+index 0fb91bb..05acbaf 100644
+--- a/server/src/services/summaryService.ts
++++ b/server/src/services/summaryService.ts
+@@ -27,7 +27,7 @@ export function createSummaryService(repos: Repositories, clock: Clock, bus: Eve
+       if (isDone(ticket.status)) continue;
+       if (ticket.status === 'open') summary.open += 1;
+       if (ticket.status === 'in_progress') summary.inProgress += 1;
+-      if (ticket.assigneeId === null) summary.unassigned += 1;
++      if (ticket.assigneeIds.length === 0) summary.unassigned += 1;
+       const state = slaState(ticket, now);
+       if (state === 'due_soon') summary.dueSoon += 1;
+       if (state === 'breached') summary.breached += 1;
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..77e4be1 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -1,7 +1,7 @@
+ import type { ParsedTicketQuery } from '../../../shared/query.ts';
+ import { computeSlaDueAt } from '../../../shared/sla.ts';
+ import { STATUS_LABELS, canTransition, isDone } from '../../../shared/status.ts';
+-import type { Page, Ticket, TicketSummary } from '../../../shared/types.ts';
++import type { Page, Ticket, TicketPatch, TicketSummary } from '../../../shared/types.ts';
+ import { MESSAGES, validateTicketInput, validateTicketPatch } from '../../../shared/validation.ts';
+ import type { Clock } from '../clock.ts';
+ import { NotFoundError, TransitionError, ValidationError } from '../errors.ts';
+@@ -24,11 +24,26 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+     return ticket;
+   }
+ 
+-  function checkAssignee(assigneeId: string | null | undefined): void {
+-    if (!assigneeId) return;
+-    const user = repos.users.findById(assigneeId);
+-    if (!user) throw new ValidationError({ assigneeId: MESSAGES.assigneeUnknown });
+-    if (!user.active) throw new ValidationError({ assigneeId: MESSAGES.assigneeInactive });
++  /** Errors go on the field the client sent, so a single-assignee client understands them. */
++  function checkAssignees(assigneeIds: string[] | undefined, field: 'assigneeIds' | 'assigneeId'): void {
++    for (const id of assigneeIds ?? []) {
++      const user = repos.users.findById(id);
++      if (!user) throw new ValidationError({ [field]: MESSAGES.assigneeUnknown });
++      if (!user.active) throw new ValidationError({ [field]: MESSAGES.assigneeInactive });
++    }
++  }
++
++  function assigneeField(raw: unknown): 'assigneeIds' | 'assigneeId' {
++    return typeof raw === 'object' && raw !== null && !('assigneeIds' in raw) && 'assigneeId' in raw ? 'assigneeId' : 'assigneeIds';
++  }
++
++  /** What a patch makes of the assignees; undefined when it leaves them alone. */
++  function nextAssignees(ticket: Ticket, patch: TicketPatch): string[] | undefined {
++    if (patch.assigneeIds !== undefined) return patch.assigneeIds;
++    if (patch.assigneeId === undefined) return undefined;
++    if (patch.assigneeId === null) return [];
++    // A single-assignee client sending back someone already on the ticket changes nothing.
++    return ticket.assigneeIds.includes(patch.assigneeId) ? undefined : [patch.assigneeId];
+   }
+ 
+   /** Only known users are recorded as the actor; anything else is anonymous. */
+@@ -50,7 +65,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       const result = validateTicketInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+       const input = result.value;
+-      checkAssignee(input.assigneeId);
++      checkAssignees(input.assigneeIds, assigneeField(raw));
+ 
+       const now = clock.now().toISOString();
+       const ticket = repos.tickets.insert({
+@@ -58,7 +73,8 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         description: input.description,
+         requester: input.requester,
+         priority: input.priority,
+-        assigneeId: input.assigneeId ?? null,
++        assigneeIds: input.assigneeIds ?? [],
++        assigneeId: input.assigneeIds?.[0] ?? null,
+         labels: normalizeLabels(input.labels ?? []),
+         status: 'open',
+         createdAt: now,
+@@ -75,7 +91,8 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       if (!result.ok) throw new ValidationError(result.errors);
+       const patch = result.value;
+       const ticket = requireTicket(id);
+-      checkAssignee(patch.assigneeId);
++      const assignees = nextAssignees(ticket, patch);
++      checkAssignees(assignees, assigneeField(raw));
+ 
+       const now = clock.now().toISOString();
+       const next: Ticket = { ...ticket, updatedAt: now };
+@@ -84,7 +101,10 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       if (patch.requester !== undefined) next.requester = patch.requester;
+       // The SLA target stays as it was set at creation (CONTRIBUTING.md, "SLA rules").
+       if (patch.priority !== undefined) next.priority = patch.priority;
+-      if (patch.assigneeId !== undefined) next.assigneeId = patch.assigneeId;
++      if (assignees !== undefined) {
++        next.assigneeIds = assignees;
++        next.assigneeId = assignees[0] ?? null;
++      }
+       if (patch.labels !== undefined) next.labels = normalizeLabels(patch.labels);
+ 
+       if (patch.status !== undefined && patch.status !== ticket.status) {
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..36a4b21 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -26,6 +26,9 @@ export interface Ticket {
+   requester: string;
+   status: Status;
+   priority: Priority;
++  /** Up to three users, in the order they were assigned. Empty when nobody is. */
++  assigneeIds: string[];
++  /** The first of assigneeIds, or null. Kept for clients that know one assignee (the Facilities sync). */
+   assigneeId: string | null;
+   labels: string[];
+   createdAt: string;
+@@ -52,6 +55,8 @@ export interface TicketInput {
+   description: string;
+   requester: string;
+   priority: Priority;
++  assigneeIds?: string[];
++  /** Older single-assignee form; ignored when assigneeIds is given. */
+   assigneeId?: string | null;
+   labels?: string[];
+ }
+@@ -61,6 +66,8 @@ export interface TicketPatch {
+   description?: string;
+   requester?: string;
+   priority?: Priority;
++  assigneeIds?: string[];
++  /** Older single-assignee form; ignored when assigneeIds is given. */
+   assigneeId?: string | null;
+   labels?: string[];
+   status?: Status;
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..7913373 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -12,6 +12,7 @@ export const LIMITS = {
+   titleMax: 120,
+   descriptionMax: 5000,
+   labelsMax: 5,
++  assigneesMax: 3,
+   commentMax: 2000,
+   entryMinutesMax: 12 * 60,
+   noteMax: 200,
+@@ -29,6 +30,8 @@ export const MESSAGES = {
+   assignee: 'Assignee must be a user id or null.',
+   assigneeUnknown: 'Unknown user.',
+   assigneeInactive: 'This person is no longer active and cannot be given tickets.',
++  assignees: 'Assignees must be a list of user ids.',
++  assigneesCount: `A ticket can have at most ${LIMITS.assigneesMax} assignees.`,
+   labels: 'Labels must be a list of strings.',
+   labelsCount: `A ticket can have at most ${LIMITS.labelsMax} labels.`,
+   commentRequired: 'Comment cannot be empty.',
+@@ -78,6 +81,26 @@ function checkAssignee(value: unknown): string | undefined {
+   return MESSAGES.assignee;
+ }
+ 
++function checkAssignees(value: unknown): string | undefined {
++  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || id.trim() === '')) {
++    return MESSAGES.assignees;
++  }
++  if (new Set(value).size > LIMITS.assigneesMax) return MESSAGES.assigneesCount;
++  return undefined;
++}
++
++/** `assigneeIds` wins; a client that only knows `assigneeId` names one person or nobody. */
++function assigneesOf(raw: Record<string, unknown>): string[] | undefined {
++  if (raw.assigneeIds !== undefined) return raw.assigneeIds as string[];
++  if (raw.assigneeId !== undefined) return raw.assigneeId === null ? [] : [raw.assigneeId as string];
++  return undefined;
++}
++
++/** Repeats are dropped; the first mention keeps its place. */
++export function uniqueAssignees(ids: string[]): string[] {
++  return [...new Set(ids)];
++}
++
+ function checkLabels(value: unknown): string | undefined {
+   if (!Array.isArray(value) || value.some((label) => typeof label !== 'string')) {
+     return MESSAGES.labels;
+@@ -94,6 +117,7 @@ const TICKET_CHECKS: Checks = {
+   requester: checkRequester,
+   priority: checkPriority,
+   assigneeId: checkAssignee,
++  assigneeIds: checkAssignees,
+   labels: checkLabels,
+ };
+ 
+@@ -124,7 +148,7 @@ export function validateTicketInput(raw: unknown): ValidationResult<TicketInput>
+       description: raw.description as string,
+       requester: (raw.requester as string).trim(),
+       priority: raw.priority as Priority,
+-      assigneeId: (raw.assigneeId as string | null | undefined) ?? null,
++      assigneeIds: uniqueAssignees(assigneesOf(raw) ?? []),
+       labels: (raw.labels as string[] | undefined) ?? [],
+     },
+   };
+@@ -139,7 +163,8 @@ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch>
+   if (raw.description !== undefined) patch.description = raw.description as string;
+   if (raw.requester !== undefined) patch.requester = (raw.requester as string).trim();
+   if (raw.priority !== undefined) patch.priority = raw.priority as Priority;
+-  if (raw.assigneeId !== undefined) patch.assigneeId = raw.assigneeId as string | null;
++  if (raw.assigneeIds !== undefined) patch.assigneeIds = uniqueAssignees(raw.assigneeIds as string[]);
++  else if (raw.assigneeId !== undefined) patch.assigneeId = raw.assigneeId as string | null;
+   if (raw.labels !== undefined) patch.labels = raw.labels as string[];
+   if (raw.status !== undefined) patch.status = raw.status as Status;
+   return { ok: true, value: patch };
+diff --git a/web/src/components/AssigneePicker.tsx b/web/src/components/AssigneePicker.tsx
+new file mode 100644
+index 0000000..298f803
+--- /dev/null
++++ b/web/src/components/AssigneePicker.tsx
+@@ -0,0 +1,39 @@
++import { useId } from 'react';
++import { useUsers } from '../hooks/useUsers.tsx';
++
++interface AssigneePickerProps {
++  value: string[];
++  error?: string;
++  onChange(value: string[]): void;
++}
++
++/** One checkbox per person who can take tickets now; the order of `value` is the order people were ticked. */
++export function AssigneePicker({ value, error, onChange }: AssigneePickerProps) {
++  const { activeUsers } = useUsers();
++  const errorId = `${useId()}-error`;
++
++  function toggle(id: string, checked: boolean) {
++    onChange(checked ? [...value.filter((x) => x !== id), id] : value.filter((x) => x !== id));
++  }
++
++  return (
++    <fieldset
++      className={error ? 'field field-invalid' : 'field'}
++      aria-describedby={error ? errorId : undefined}
++      aria-invalid={error ? true : undefined}
++    >
++      <legend>Assignees</legend>
++      {activeUsers.map((user) => (
++        <label key={user.id} className="checkbox">
++          <input type="checkbox" checked={value.includes(user.id)} onChange={(event) => toggle(user.id, event.target.checked)} />
++          {user.name}
++        </label>
++      ))}
++      {error && (
++        <p id={errorId} className="field-error">
++          {error}
++        </p>
++      )}
++    </fieldset>
++  );
++}

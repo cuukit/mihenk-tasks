@@ -1,0 +1,35 @@
+id: strapi
+source: { git: https://github.com/strapi/strapi.git, license: MIT }   # MIT except the paths in license_excludes
+# The repository pins its own Yarn (yarnPath in .yarnrc.yml).
+install:
+  - [sh, -c, "YARN_ENABLE_SCRIPTS=false YARN_ENABLE_TELEMETRY=0 node .yarn/releases/yarn-*.cjs install --immutable"]
+# The packages' jest tests import the other workspaces from dist/: the code of every package is built
+# from the tree being graded (about 15 s), never taken from the base's cache.
+build:
+  - [sh, -c, "NX_DAEMON=false NX_NO_CLOUD=true NX_TUI=false CI=true node .yarn/releases/yarn-*.cjs build:code"]
+# Under the Strapi Enterprise licence at the task bases (each has its own LICENSE file, or lies in an ee/ folder):
+license_excludes:
+  - "**/ee/**"
+  - "packages/core/review-workflows/**"
+  - "packages/core/content-releases/**"
+  - "packages/core/content-manager/admin/src/history/**"
+  - "packages/core/content-manager/admin/src/preview/**"
+  - "packages/core/content-manager/server/src/history/**"
+  - "packages/core/content-manager/server/src/preview/**"
+test: [sh, -c, "cd packages/core/content-manager && ../../../node_modules/.bin/jest server/src/homepage"]
+gate:
+  - [sh, -c, "cd packages/core/content-manager && ../../../node_modules/.bin/jest"]
+protected:
+  - "**/__tests__/**"
+  - "**/tests/**"
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "**/*.test.js"
+  - "**/*.test.api.ts"
+  - "**/*.test.api.js"
+  - "**/jest.config*.js"
+  - "**/jest-preset*.js"
+  - "**/vitest.config.ts"
+  - "packages/admin-test-utils/**"
+install_scripts: false
+timeout_minutes: 20

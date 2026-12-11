@@ -1,0 +1,15 @@
+id: fe-real-01
+title: "PhoneInput: Backspace and Delete get stuck on the country prefix and move the caret unexpectedly"
+fixture: mantine
+base: e07a3d53f24bf2de4fedd937691224bc87290f80
+set: dev
+tags: { complexity: low, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["npx", "jest", "packages/@mantine/core/src/components/PhoneInput/PhoneInput.extension.test.tsx", "packages/@mantine/core/src/components/NumberInput", "packages/@mantine/core/src/components/Input"]
+grade:
+  hidden: ["npx", "jest", "packages/@mantine/core/src/components/PhoneInput/PhoneInput.test.tsx"]
+gate:
+  - ["npx", "tsc", "--noEmit"]
+  - ["npx", "oxlint", "-c", "oxlint.config.mjs", "packages/@mantine/core/src/components/PhoneInput"]
+  - ["npx", "jest", "packages/@mantine/core/src/components/PhoneInput", "packages/@mantine/core/src/components/NumberInput"]

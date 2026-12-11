@@ -1,0 +1,13 @@
+id: be-real-04
+title: "Bug: case-insensitive AST node type selectors do not match"
+fixture: eslint
+base: 305477f809ca9818d9d2b2c8647a6359b5d2b337
+set: dev
+tags: { complexity: low, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "npx --no-install mocha -t 10000 tests/lib/linter/linter.js tests/lib/rules/no-restricted-properties.js"]
+grade:
+  hidden: [sh, -c, "npx --no-install mocha -t 10000 tests/lib/rules/no-restricted-syntax.js tests/lib/linter/source-code-traverser.js"]
+gate:
+  - [sh, -c, "npx --no-install mocha -t 10000 tests/lib/linter tests/lib/rules/no-restricted-syntax.js tests/lib/rules/no-restricted-properties.js"]

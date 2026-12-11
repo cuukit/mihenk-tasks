@@ -1,0 +1,10 @@
+id: mantine
+source: { git: https://github.com/mantinedev/mantine.git, license: MIT }
+# The repository pins Yarn 4 in package.json (packageManager); corepack runs that version.
+# --mode=skip-build skips dependency build steps; jest runs the TypeScript sources through esbuild-jest.
+install: [[sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack yarn install --immutable --mode=skip-build"]]
+test: [npx, jest, packages/@mantine/core/src/components/Input]
+gate: [[npx, tsc, --noEmit]]
+protected: ["**/*.test.tsx", "**/*.test.ts", "packages/@mantine-tests/**", "jest.config.ts", "jsdom.mocks.ts", "jest.react.ts"]
+install_scripts: false
+timeout_minutes: 15

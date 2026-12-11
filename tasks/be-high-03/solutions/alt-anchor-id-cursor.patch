@@ -1,0 +1,190 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/services/categoryService.js b/src/services/categoryService.js
+index d2118e9..f74a2ce 100644
+--- a/src/services/categoryService.js
++++ b/src/services/categoryService.js
+@@ -1,5 +1,5 @@
+ import { ConflictError, NotFoundError } from '../http/errors.js';
+-import { paginate } from '../util/pagination.js';
++import { listPage } from '../util/pagination.js';
+ import { slugify } from '../util/strings.js';
+ import { categorySchema } from '../validation/categorySchema.js';
+ import { validate } from '../validation/schema.js';
+@@ -9,7 +9,11 @@ export function createCategoryService({ repos, clock }) {
+   return {
+     list(pagination) {
+       const categories = repos.categories.list().sort(byNameThenId);
+-      return paginate(categories, pagination);
++      return listPage(categories, pagination, {
++        compare: byNameThenId,
++        idOf: (c) => c.id,
++        lookup: (id) => repos.categories.get(id),
++      });
+     },
+ 
+     get(id) {
+diff --git a/src/services/couponService.js b/src/services/couponService.js
+index eac2023..9354dba 100644
+--- a/src/services/couponService.js
++++ b/src/services/couponService.js
+@@ -1,6 +1,6 @@
+ import { ConflictError, NotFoundError, ValidationError } from '../http/errors.js';
+ import { checkCouponUsable } from '../pricing/discounts.js';
+-import { paginate } from '../util/pagination.js';
++import { listPage } from '../util/pagination.js';
+ import { compareStrings } from '../util/strings.js';
+ import { couponPreviewSchema, couponSchema, couponValueErrors } from '../validation/couponSchema.js';
+ import { validate } from '../validation/schema.js';
+@@ -16,8 +16,12 @@ export function createCouponService({ repos, clock }) {
+     get,
+ 
+     list(pagination) {
+-      const coupons = repos.coupons.list().sort((a, b) => compareStrings(a.code, b.code));
+-      return paginate(coupons, pagination);
++      const byCode = (a, b) => compareStrings(a.code, b.code);
++      return listPage(repos.coupons.list().sort(byCode), pagination, {
++        compare: byCode,
++        idOf: (c) => c.code,
++        lookup: (code) => repos.coupons.get(code),
++      });
+     },
+ 
+     create(input) {
+diff --git a/src/services/customerService.js b/src/services/customerService.js
+index de6b3d0..4ef2ceb 100644
+--- a/src/services/customerService.js
++++ b/src/services/customerService.js
+@@ -1,5 +1,5 @@
+ import { ConflictError, NotFoundError } from '../http/errors.js';
+-import { paginate } from '../util/pagination.js';
++import { listPage } from '../util/pagination.js';
+ import { customerSchema } from '../validation/customerSchema.js';
+ import { validate, validatePatch } from '../validation/schema.js';
+ import { byCreatedAtThenId } from './sorting.js';
+@@ -25,7 +25,11 @@ export function createCustomerService({ repos, clock }) {
+         customers = customers.filter((c) => c.email === filters.email);
+       }
+       customers.sort(byCreatedAtThenId);
+-      return paginate(customers, pagination);
++      return listPage(customers, pagination, {
++        compare: byCreatedAtThenId,
++        idOf: (c) => c.id,
++        lookup: (id) => repos.customers.get(id),
++      });
+     },
+ 
+     create(input) {
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index d12103a..5c00acf 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -2,7 +2,7 @@ import { EVENTS } from '../events/bus.js';
+ import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
+ import { computeTotals, lineTotalCents, subtotalFor } from '../pricing/cart.js';
+ import { checkCouponUsable } from '../pricing/discounts.js';
+-import { paginate } from '../util/pagination.js';
++import { listPage } from '../util/pagination.js';
+ import { orderSchema, refundSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+ import { newestFirst } from './sorting.js';
+@@ -69,7 +69,11 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+       let orders = customerId !== undefined ? repos.orders.listByCustomer(customerId) : repos.orders.list();
+       if (status !== undefined) orders = orders.filter((o) => o.status === status);
+       orders.sort(newestFirst);
+-      return paginate(orders, pagination);
++      return listPage(orders, pagination, {
++        compare: newestFirst,
++        idOf: (o) => o.id,
++        lookup: (id) => repos.orders.get(id),
++      });
+     },
+ 
+     // The cart quote is checkout stopped before anything is reserved, so the
+diff --git a/src/services/productService.js b/src/services/productService.js
+index e6f05a3..2e328f7 100644
+--- a/src/services/productService.js
++++ b/src/services/productService.js
+@@ -1,6 +1,6 @@
+ import { EVENTS } from '../events/bus.js';
+ import { ConflictError, NotFoundError, UnprocessableError } from '../http/errors.js';
+-import { paginate } from '../util/pagination.js';
++import { listPage } from '../util/pagination.js';
+ import { slugify } from '../util/strings.js';
+ import { productPatchSchema, productSchema } from '../validation/productSchema.js';
+ import { validate, validatePatch } from '../validation/schema.js';
+@@ -50,7 +50,11 @@ export function createProductService({ repos, clock, catalog, events }) {
+         products = products.filter((p) => p.name.toLowerCase().includes(needle));
+       }
+       products.sort(byNameThenId);
+-      return paginate(products, pagination);
++      return listPage(products, pagination, {
++        compare: byNameThenId,
++        idOf: (p) => p.id,
++        lookup: (id) => repos.products.get(id),
++      });
+     },
+ 
+     create(input) {
+diff --git a/src/util/pagination.js b/src/util/pagination.js
+index e43dd01..26ce715 100644
+--- a/src/util/pagination.js
++++ b/src/util/pagination.js
+@@ -1,4 +1,4 @@
+-import { ValidationError } from '../http/errors.js';
++import { AppError, ValidationError } from '../http/errors.js';
+ 
+ export function parsePagination(query, { defaultLimit, maxLimit }) {
+   const page = query.page === undefined ? 1 : Number(query.page);
+@@ -10,10 +10,51 @@ export function parsePagination(query, { defaultLimit, maxLimit }) {
+   if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
+     details.push({ field: 'limit', message: `must be an integer between 1 and ${maxLimit}` });
+   }
++  if (query.cursor !== undefined && query.page !== undefined) {
++    details.push({ field: 'cursor', message: 'cannot be used together with page' });
++  }
+   if (details.length > 0) {
+     throw new ValidationError('Invalid pagination parameters', details);
+   }
+-  return { page, limit };
++  return query.cursor === undefined ? { page, limit } : { limit, cursor: query.cursor };
++}
++
++// A cursor names the last item the client has seen. The next page is whatever
++// sorts after that item now, so additions and removals elsewhere in the list
++// cannot shift it.
++function cursorAfter(id) {
++  return Buffer.from(`after:${id}`, 'utf8').toString('base64url');
++}
++
++function anchorIdFrom(cursor) {
++  const match = /^after:([A-Za-z0-9_-]{1,64})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8'));
++  if (!match) throw new AppError(400, 'INVALID_CURSOR', 'Malformed cursor');
++  return match[1];
++}
++
++// Like paginate(), plus cursors. `sorting.compare` is the order `items` are
++// already sorted in; `sorting.idOf` names an item; `sorting.lookup(id)` reads
++// it back (even if it no longer matches the filters).
++export function listPage(items, pagination, { compare, idOf, lookup }) {
++  const nextCursorFor = (pageItems, remaining) =>
++    pageItems.length > 0 && remaining > 0 ? cursorAfter(idOf(pageItems[pageItems.length - 1])) : null;
++
++  if (pagination.cursor === undefined) {
++    const result = paginate(items, pagination);
++    const offset = (pagination.page - 1) * pagination.limit;
++    return { ...result, nextCursor: nextCursorFor(result.items, items.length - offset - result.items.length) };
++  }
++
++  const anchor = lookup(anchorIdFrom(pagination.cursor));
++  if (!anchor) throw new AppError(400, 'INVALID_CURSOR', 'The cursor points at an unknown item');
++  const after = items.filter((item) => compare(item, anchor) > 0);
++  const pageItems = after.slice(0, pagination.limit);
++  return {
++    items: pageItems,
++    limit: pagination.limit,
++    total: items.length,
++    nextCursor: nextCursorFor(pageItems, after.length - pageItems.length),
++  };
+ }
+ 
+ // `items` must already be filtered and sorted.

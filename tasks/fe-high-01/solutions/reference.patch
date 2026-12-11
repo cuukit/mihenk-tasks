@@ -1,0 +1,593 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/app/AppProviders.tsx b/src/app/AppProviders.tsx
+index 8c129c8..3ebdb6d 100644
+--- a/src/app/AppProviders.tsx
++++ b/src/app/AppProviders.tsx
+@@ -7,6 +7,7 @@ import { ToastProvider } from '../components/Toast';
+ import { CartProvider } from '../features/cart/CartContext';
+ import { CatalogProvider } from '../features/products/CatalogContext';
+ import { SavedItemsProvider } from '../features/saved/SavedItemsContext';
++import { LocaleProvider } from '../locale/LocaleContext';
+ import { ClockProvider } from './ClockContext';
+ 
+ interface AppProvidersProps {
+@@ -27,11 +28,13 @@ export function AppProviders({ api, now = realClock, analytics, children }: AppP
+       <ApiProvider client={client}>
+         <AnalyticsProvider sink={analytics}>
+           <CatalogProvider>
+-            <ToastProvider>
+-              <CartProvider>
+-                <SavedItemsProvider>{children}</SavedItemsProvider>
+-              </CartProvider>
+-            </ToastProvider>
++            <LocaleProvider>
++              <ToastProvider>
++                <CartProvider>
++                  <SavedItemsProvider>{children}</SavedItemsProvider>
++                </CartProvider>
++              </ToastProvider>
++            </LocaleProvider>
+           </CatalogProvider>
+         </AnalyticsProvider>
+       </ApiProvider>
+diff --git a/src/app/Layout.css b/src/app/Layout.css
+index 155d7e8..0c70876 100644
+--- a/src/app/Layout.css
++++ b/src/app/Layout.css
+@@ -16,3 +16,5 @@
+ .site-nav a.active { color: var(--brand); }
+ .site-main { padding: 1.5rem; max-width: 72rem; width: 100%; margin: 0 auto; }
+ .site-footer { padding: 1rem 1.5rem; color: var(--muted); border-top: 1px solid var(--border); }
++.region-select { display: flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; }
++.region-select select { padding: 0.25rem 0.4rem; }
+diff --git a/src/app/Layout.tsx b/src/app/Layout.tsx
+index 6422ce3..0da68b6 100644
+--- a/src/app/Layout.tsx
++++ b/src/app/Layout.tsx
+@@ -1,6 +1,7 @@
+ import { Link, NavLink, Outlet } from 'react-router';
+ import { useCart } from '../features/cart/CartContext';
+ import { useSavedItems } from '../features/saved/SavedItemsContext';
++import { RegionSelect } from '../locale/RegionSelect';
+ import { pluralize } from '../utils/strings';
+ import './Layout.css';
+ 
+@@ -46,6 +47,7 @@ export function Layout() {
+             </li>
+           </ul>
+         </nav>
++        <RegionSelect />
+       </header>
+       <main id="main" className="site-main">
+         <Outlet />
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..5ce1b47 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -9,12 +9,11 @@ import { Table, type Column } from '../../components/Table';
+ import { useToast } from '../../components/Toast';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatDateTime } from '../../utils/dates';
+ import { downloadText } from '../../utils/download';
+-import { formatMoney } from '../../utils/money';
+ import { AdminNav } from './AdminNav';
+ import { ordersToCsv } from './ordersCsv';
+ import './admin.css';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ type StatusFilter = OrderStatus | 'all';
+ 
+@@ -36,6 +35,7 @@ const NEXT_STEP: Partial<Record<OrderStatus, { status: OrderStatus; verb: string
+ 
+ export function AdminOrdersPage() {
+   const api = useApi();
++  const { money, dateTime } = useLocale();
+   const toast = useToast();
+   const filterId = useId();
+   const [state, setOrders] = useAsync(() => api.listOrders(), [api]);
+@@ -63,10 +63,10 @@ export function AdminOrdersPage() {
+ 
+   const columns: Column<Order>[] = [
+     { key: 'number', header: 'Order', cell: (o) => `#${o.number}` },
+-    { key: 'placed', header: 'Placed', cell: (o) => formatDateTime(o.placedAt) },
++    { key: 'placed', header: 'Placed', cell: (o) => dateTime(o.placedAt) },
+     { key: 'customer', header: 'Customer', cell: (o) => o.customer.fullName },
+     { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
+-    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatMoney(o.total) },
++    { key: 'total', header: 'Total', align: 'end', cell: (o) => money(o.total) },
+     { key: 'status', header: 'Status', cell: (o) => statusLabel(o.status) },
+     {
+       key: 'actions',
+diff --git a/src/features/admin/AdminProductsPage.tsx b/src/features/admin/AdminProductsPage.tsx
+index 9eb249f..bd09368 100644
+--- a/src/features/admin/AdminProductsPage.tsx
++++ b/src/features/admin/AdminProductsPage.tsx
+@@ -9,16 +9,16 @@ import { Table, type Column } from '../../components/Table';
+ import { useToast } from '../../components/Toast';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatDate } from '../../utils/dates';
+-import { formatMoney } from '../../utils/money';
+ import { stockLevel } from '../../utils/stock';
+ import { AdminNav } from './AdminNav';
+ import { draftToPatch, toDraft, type ProductDraft } from './productDraft';
+ import { StockImport } from './StockImport';
+ import './admin.css';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function AdminProductsPage() {
+   const api = useApi();
++  const { money, date } = useLocale();
+   const toast = useToast();
+   const [state, setProducts] = useAsync(() => api.listAllProducts(), [api]);
+   const [draft, setDraft] = useState<ProductDraft | null>(null);
+@@ -94,7 +94,7 @@ export function AdminProductsPage() {
+       key: 'price',
+       header: 'Price',
+       align: 'end',
+-      cell: (p) => (editing(p) ? field('price', 'Price', 'decimal') : formatMoney(p.price)),
++      cell: (p) => (editing(p) ? field('price', 'Price', 'decimal') : money(p.price)),
+     },
+     {
+       key: 'stock',
+@@ -103,7 +103,7 @@ export function AdminProductsPage() {
+       cell: (p) => (editing(p) ? field('stock', 'Stock', 'numeric') : p.stock),
+     },
+     { key: 'status', header: 'Status', cell: (p) => (p.active ? 'Active' : 'Hidden') },
+-    { key: 'updated', header: 'Updated', cell: (p) => formatDate(p.updatedAt) },
++    { key: 'updated', header: 'Updated', cell: (p) => date(p.updatedAt) },
+     {
+       key: 'actions',
+       header: 'Actions',
+diff --git a/src/features/cart/CartLineItem.tsx b/src/features/cart/CartLineItem.tsx
+index fe51cfa..912cf91 100644
+--- a/src/features/cart/CartLineItem.tsx
++++ b/src/features/cart/CartLineItem.tsx
+@@ -1,13 +1,14 @@
+ import { Link } from 'react-router';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { QuantityInput } from '../../components/QuantityInput';
+-import { formatMoney } from '../../utils/money';
+ import { stockBadge } from '../../utils/stock';
+ import { useSavedItems } from '../saved/SavedItemsContext';
+ import type { CartLine } from './cartReducer';
+ import { useCart } from './CartContext';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function CartLineItem({ line }: { line: CartLine }) {
++  const { money } = useLocale();
+   const { dispatch } = useCart();
+   const { save } = useSavedItems();
+   const { track } = useAnalytics();
+@@ -24,7 +25,7 @@ export function CartLineItem({ line }: { line: CartLine }) {
+         <Link to={`/products/${line.productId}`} className="cart-line__name">
+           {line.name}
+         </Link>
+-        <span className="cart-line__unit">{formatMoney(line.price)} each</span>
++        <span className="cart-line__unit">{money(line.price)} each</span>
+         {lowStock && <span className="cart-line__stock">{lowStock}</span>}
+       </div>
+       <QuantityInput
+@@ -33,7 +34,7 @@ export function CartLineItem({ line }: { line: CartLine }) {
+         max={line.stock}
+         onChange={(quantity) => dispatch({ type: 'setQuantity', productId: line.productId, quantity })}
+       />
+-      <span className="cart-line__total">{formatMoney(line.price * line.quantity)}</span>
++      <span className="cart-line__total">{money(line.price * line.quantity)}</span>
+       <span className="cart-line__actions">
+         <button
+           type="button"
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index be98156..78b6e84 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -1,5 +1,5 @@
+-import { formatMoney } from '../../utils/money';
+ import type { CartTotals } from './totals';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ interface CartSummaryProps {
+   totals: CartTotals;
+@@ -8,6 +8,7 @@ interface CartSummaryProps {
+ }
+ 
+ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProps) {
++  const { money } = useLocale();
+   return (
+     <section className="cart-summary" aria-label="Order summary">
+       <h2 className="cart-summary__title">Order summary</h2>
+@@ -15,20 +16,20 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+         <tbody>
+           <tr>
+             <th scope="row">Subtotal</th>
+-            <td>{formatMoney(totals.subtotal)}</td>
++            <td>{money(totals.subtotal)}</td>
+           </tr>
+           <tr>
+             <th scope="row">Shipping</th>
+-            <td>{totals.shipping === 0 ? 'Free' : formatMoney(totals.shipping)}</td>
++            <td>{totals.shipping === 0 ? 'Free' : money(totals.shipping)}</td>
+           </tr>
+           <tr className="cart-summary__total">
+             <th scope="row">Total</th>
+-            <td>{formatMoney(totals.total)}</td>
++            <td>{money(totals.total)}</td>
+           </tr>
+         </tbody>
+       </table>
+       {showShippingHint && totals.shipping > 0 && (
+-        <p className="cart-summary__hint">Add {formatMoney(totals.freeShippingRemaining)} more to get free shipping.</p>
++        <p className="cart-summary__hint">Add {money(totals.freeShippingRemaining)} more to get free shipping.</p>
+       )}
+     </section>
+   );
+diff --git a/src/features/checkout/OrderConfirmationPage.tsx b/src/features/checkout/OrderConfirmationPage.tsx
+index 4717a20..dd571e2 100644
+--- a/src/features/checkout/OrderConfirmationPage.tsx
++++ b/src/features/checkout/OrderConfirmationPage.tsx
+@@ -4,14 +4,14 @@ import { ErrorMessage } from '../../components/ErrorMessage';
+ import { Spinner } from '../../components/Spinner';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatDate, formatDateTime } from '../../utils/dates';
+-import { formatMoney } from '../../utils/money';
+ import { returnByDate } from '../orders/returns';
+ import { dispatchConfirmation } from '../shipping/dispatch';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function OrderConfirmationPage() {
+   const { orderId = '' } = useParams();
+   const api = useApi();
++  const { money, date, dateTime } = useLocale();
+   const [state] = useAsync(() => api.getOrder(orderId), [api, orderId]);
+   useDocumentTitle('Order placed');
+ 
+@@ -23,22 +23,22 @@ export function OrderConfirmationPage() {
+     <section className="order-confirmation">
+       <h1>Thank you for your order</h1>
+       <p>
+-        Order number <strong>{order.number}</strong>, placed {formatDateTime(order.placedAt)}. A confirmation is on its
++        Order number <strong>{order.number}</strong>, placed {dateTime(order.placedAt)}. A confirmation is on its
+         way to {order.customer.email}.
+       </p>
+       <ul>
+         {order.lines.map((line) => (
+           <li key={line.productId}>
+-            {line.quantity} × {line.name} — {formatMoney(line.unitPrice * line.quantity)}
++            {line.quantity} × {line.name} — {money(line.unitPrice * line.quantity)}
+           </li>
+         ))}
+       </ul>
+       <p>
+-        Total paid: <strong>{formatMoney(order.total)}</strong>
++        Total paid: <strong>{money(order.total)}</strong>
+       </p>
+       {order.status === 'placed' && <p>{dispatchConfirmation(new Date(order.placedAt))}</p>}
+       <p className="order-confirmation__returns">
+-        You can return items until {formatDate(returnByDate(order.placedAt))}. <Link to="/returns">Returns policy</Link>
++        You can return items until {date(returnByDate(order.placedAt))}. <Link to="/returns">Returns policy</Link>
+       </p>
+       <p>
+         <Link to="/products">Continue shopping</Link> · <Link to="/orders">See all your orders</Link>
+diff --git a/src/features/orders/OrderHistoryPage.tsx b/src/features/orders/OrderHistoryPage.tsx
+index cc7a1f8..1d83829 100644
+--- a/src/features/orders/OrderHistoryPage.tsx
++++ b/src/features/orders/OrderHistoryPage.tsx
+@@ -11,8 +11,8 @@ import { useToast } from '../../components/Toast';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { useClock } from '../../app/ClockContext';
+-import { daysBetween, formatDate } from '../../utils/dates';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { daysBetween } from '../../utils/dates';
++import { useLocale } from '../../locale/LocaleContext';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useRecentOrders } from './recentOrders';
+@@ -23,7 +23,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
+ 
+ // Returns are accepted for 30 days after the order date.
+ function returnBy(order: Order): string {
+-  return formatDate(new Date(Date.parse(order.placedAt) + 30 * DAY_MS).toISOString());
++  return new Date(Date.parse(order.placedAt) + 30 * DAY_MS).toISOString();
+ }
+ 
+ const STATUS_LABELS: Record<Order['status'], string> = {
+@@ -40,6 +40,7 @@ export function OrderHistoryPage() {
+   const { track } = useAnalytics();
+   const { cart, dispatch } = useCart();
+   const now = useClock();
++  const { money, date } = useLocale();
+   const [ids] = useRecentOrders();
+   const [state] = useAsync(async () => {
+     const orders = await Promise.all(
+@@ -92,9 +93,9 @@ export function OrderHistoryPage() {
+ 
+   const columns: Column<Order>[] = [
+     { key: 'number', header: 'Order', cell: (o) => <Link to={`/orders/${o.id}`}>#{o.number}</Link> },
+-    { key: 'placed', header: 'Placed', cell: (o) => formatDate(o.placedAt) },
++    { key: 'placed', header: 'Placed', cell: (o) => date(o.placedAt) },
+     { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
+-    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatPrice(toDollars(o.total)) },
++    { key: 'total', header: 'Total', align: 'end', cell: (o) => money(o.total) },
+     { key: 'status', header: 'Status', cell: (o) => STATUS_LABELS[o.status] },
+     {
+       key: 'returns',
+@@ -104,7 +105,7 @@ export function OrderHistoryPage() {
+           '—'
+         ) : (
+           <>
+-            {returnBy(o)}
++            {date(returnBy(o))}
+             {daysBetween(o.placedAt, now()) < RETURN_WINDOW_DAYS && (
+               <>
+                 {' '}
+diff --git a/src/features/products/ProductCard.tsx b/src/features/products/ProductCard.tsx
+index 6fbda12..9b5763e 100644
+--- a/src/features/products/ProductCard.tsx
++++ b/src/features/products/ProductCard.tsx
+@@ -4,11 +4,12 @@ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Badge } from '../../components/Badge';
+ import { Button } from '../../components/Button';
+ import { useToast } from '../../components/Toast';
+-import { formatMoney } from '../../utils/money';
+ import { stockBadge, stockLevel } from '../../utils/stock';
+ import { useCart } from '../cart/CartContext';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function ProductCard({ product, categoryName }: { product: Product; categoryName: string }) {
++  const { money } = useLocale();
+   const { dispatch } = useCart();
+   const { track } = useAnalytics();
+   const toast = useToast();
+@@ -22,7 +23,7 @@ export function ProductCard({ product, categoryName }: { product: Product; categ
+           <Link to={`/products/${product.id}`}>{product.name}</Link>
+         </h3>
+         <p className="product-card__category">{categoryName}</p>
+-        <p className="product-card__price">{formatMoney(product.price)}</p>
++        <p className="product-card__price">{money(product.price)}</p>
+         <p className="product-card__rating" aria-label={`Rated ${product.rating} out of 5`}>
+           ★ {product.rating.toFixed(1)}
+         </p>
+diff --git a/src/features/products/ProductDetailPage.tsx b/src/features/products/ProductDetailPage.tsx
+index f71e72f..4226c52 100644
+--- a/src/features/products/ProductDetailPage.tsx
++++ b/src/features/products/ProductDetailPage.tsx
+@@ -11,7 +11,6 @@ import { Spinner } from '../../components/Spinner';
+ import { useToast } from '../../components/Toast';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatMoney } from '../../utils/money';
+ import { useCart } from '../cart/CartContext';
+ import { RETURN_WINDOW_DAYS } from '../orders/returns';
+ import { ProductReviews } from '../reviews/ProductReviews';
+@@ -22,10 +21,12 @@ import { useCatalog } from './CatalogContext';
+ import { RecentlyViewed } from './RecentlyViewed';
+ import { useRecentlyViewed } from './recentlyViewedStore';
+ import './products.css';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function ProductDetailPage() {
+   const { productId = '' } = useParams();
+   const api = useApi();
++  const { money } = useLocale();
+   const { dispatch } = useCart();
+   const { track } = useAnalytics();
+   const toast = useToast();
+@@ -69,7 +70,7 @@ export function ProductDetailPage() {
+       </p>
+       <Breadcrumbs categoryName={categoryName} current={product.name} />
+       <h1>{product.name}</h1>
+-      <p className="product-detail__price">{formatMoney(product.price)}</p>
++      <p className="product-detail__price">{money(product.price)}</p>
+       <p className={outOfStock ? 'badge badge--muted' : 'product-detail__stock'}>
+         {outOfStock ? 'Out of stock' : `In stock (${product.stock} left)`}
+       </p>
+diff --git a/src/features/products/RecentlyViewed.tsx b/src/features/products/RecentlyViewed.tsx
+index 2370b6e..234a52b 100644
+--- a/src/features/products/RecentlyViewed.tsx
++++ b/src/features/products/RecentlyViewed.tsx
+@@ -1,6 +1,6 @@
+ import { Link } from 'react-router';
+ import type { Product } from '../../api/types';
+-import { formatMoney } from '../../utils/money';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ interface RecentlyViewedProps {
+   ids: string[];
+@@ -10,6 +10,7 @@ interface RecentlyViewedProps {
+ }
+ 
+ export function RecentlyViewed({ ids, products, exclude }: RecentlyViewedProps) {
++  const { money } = useLocale();
+   const shown = ids
+     .filter((id) => id !== exclude)
+     .map((id) => products.find((p) => p.id === id))
+@@ -24,7 +25,7 @@ export function RecentlyViewed({ ids, products, exclude }: RecentlyViewedProps)
+       <ul className="recently-viewed__list">
+         {shown.map((product) => (
+           <li key={product.id}>
+-            <Link to={`/products/${product.id}`}>{product.name}</Link> <span className="muted">{formatMoney(product.price)}</span>
++            <Link to={`/products/${product.id}`}>{product.name}</Link> <span className="muted">{money(product.price)}</span>
+           </li>
+         ))}
+       </ul>
+diff --git a/src/features/reviews/ReviewList.tsx b/src/features/reviews/ReviewList.tsx
+index 3399a7e..0b0b4ac 100644
+--- a/src/features/reviews/ReviewList.tsx
++++ b/src/features/reviews/ReviewList.tsx
+@@ -1,8 +1,9 @@
+ import type { Review } from '../../api/types';
+ import { Stars } from '../../components/Stars';
+-import { formatDate } from '../../utils/dates';
++import { useLocale } from '../../locale/LocaleContext';
+ 
+ export function ReviewList({ reviews }: { reviews: Review[] }) {
++  const { date } = useLocale();
+   if (reviews.length === 0) return <p className="muted">No reviews yet. Be the first to write one.</p>;
+   return (
+     <ul className="review-list" aria-label="Reviews">
+@@ -11,7 +12,7 @@ export function ReviewList({ reviews }: { reviews: Review[] }) {
+           <article aria-label={`Review by ${review.author}`}>
+             <p className="review__meta">
+               <Stars rating={review.rating} /> <strong>{review.author}</strong>,{' '}
+-              <time dateTime={review.createdAt}>{formatDate(review.createdAt)}</time>
++              <time dateTime={review.createdAt}>{date(review.createdAt)}</time>
+             </p>
+             {review.title && <h3 className="review__title">{review.title}</h3>}
+             <p>{review.body}</p>
+diff --git a/src/features/saved/SavedPage.tsx b/src/features/saved/SavedPage.tsx
+index 83d1291..79f2657 100644
+--- a/src/features/saved/SavedPage.tsx
++++ b/src/features/saved/SavedPage.tsx
+@@ -6,7 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { useToast } from '../../components/Toast';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { useLocale } from '../../locale/LocaleContext';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useCatalog } from '../products/CatalogContext';
+@@ -20,6 +20,9 @@ export function SavedPage() {
+   const { track } = useAnalytics();
+   const toast = useToast();
+   const catalog = useCatalog();
++  const { money } = useLocale();
++  // Saved items keep dollars; the formatter wants cents.
++  const dollars = (amount: number) => money(Math.round(amount * 100));
+   useDocumentTitle('Saved for later');
+ 
+   if (items.length === 0) {
+@@ -56,10 +59,10 @@ export function SavedPage() {
+                 <Link to={`/products/${item.productId}`} className="saved-item__name">
+                   {item.name}
+                 </Link>
+-                <span className="saved-item__price">{formatPrice(product ? toDollars(product.price) : item.price)}</span>
++                <span className="saved-item__price">{product ? money(product.price) : dollars(item.price)}</span>
+                 {drop && (
+                   <span className="saved-item__drop">
+-                    <Badge tone="success">Price dropped</Badge> Was {formatPrice(drop.was)}
++                    <Badge tone="success">Price dropped</Badge> Was {dollars(drop.was)}
+                   </span>
+                 )}
+                 {unavailable && <span className="muted">{product ? 'Out of stock' : 'No longer available'}</span>}
+@@ -84,7 +87,7 @@ export function SavedPage() {
+       </ul>
+       {loaded && (
+         <p className="saved-page__total">
+-          {pluralize(items.length, 'item')}, {formatPrice(savedTotal(items, (id) => current(id)?.price))} at today’s
++          {pluralize(items.length, 'item')}, {dollars(savedTotal(items, (id) => current(id)?.price))} at today’s
+           prices.
+         </p>
+       )}
+diff --git a/src/locale/LocaleContext.tsx b/src/locale/LocaleContext.tsx
+new file mode 100644
+index 0000000..03e6433
+--- /dev/null
++++ b/src/locale/LocaleContext.tsx
+@@ -0,0 +1,54 @@
++import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
++import { useLocalStorage } from '../hooks/useLocalStorage';
++import { DEFAULT_TIME_ZONE, formatDate, formatDateTime } from '../utils/dates';
++import { DEFAULT_CURRENCY, DEFAULT_LOCALE, formatMoney } from '../utils/money';
++
++/** Regions a shopper can pick. Only formatting changes; prices stay in the store currency. */
++export const REGIONS = [
++  { locale: 'en-US', label: 'United States' },
++  { locale: 'de-DE', label: 'Deutschland' },
++] as const;
++
++export type RegionLocale = (typeof REGIONS)[number]['locale'];
++
++const STORAGE_KEY = 'shop-web:region:v1';
++
++const isRegionLocale = (value: unknown): value is RegionLocale => REGIONS.some((r) => r.locale === value);
++
++export interface LocaleValue {
++  locale: RegionLocale;
++  setLocale: (locale: RegionLocale) => void;
++  money: (cents: number) => string;
++  date: (iso: string) => string;
++  dateTime: (iso: string) => string;
++}
++
++const LocaleContext = createContext<LocaleValue | null>(null);
++
++export function LocaleProvider({ children }: { children: ReactNode }) {
++  const [stored, setLocale] = useLocalStorage<string>(STORAGE_KEY, DEFAULT_LOCALE);
++  // A value from an older build or a manual edit falls back to the default.
++  const locale = isRegionLocale(stored) ? stored : DEFAULT_LOCALE;
++
++  useEffect(() => {
++    document.documentElement.lang = locale;
++  }, [locale]);
++
++  const value = useMemo<LocaleValue>(
++    () => ({
++      locale,
++      setLocale,
++      money: (cents) => formatMoney(cents, locale, DEFAULT_CURRENCY),
++      date: (iso) => formatDate(iso, locale, DEFAULT_TIME_ZONE),
++      dateTime: (iso) => formatDateTime(iso, locale, DEFAULT_TIME_ZONE),
++    }),
++    [locale, setLocale],
++  );
++  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
++}
++
++export function useLocale(): LocaleValue {
++  const value = useContext(LocaleContext);
++  if (!value) throw new Error('useLocale must be used inside <LocaleProvider>');
++  return value;
++}
+diff --git a/src/locale/RegionSelect.tsx b/src/locale/RegionSelect.tsx
+new file mode 100644
+index 0000000..871bd10
+--- /dev/null
++++ b/src/locale/RegionSelect.tsx
+@@ -0,0 +1,19 @@
++import { useId } from 'react';
++import { REGIONS, useLocale, type RegionLocale } from './LocaleContext';
++
++export function RegionSelect() {
++  const { locale, setLocale } = useLocale();
++  const id = useId();
++  return (
++    <div className="region-select">
++      <label htmlFor={id}>Region</label>
++      <select id={id} value={locale} onChange={(event) => setLocale(event.target.value as RegionLocale)}>
++        {REGIONS.map((region) => (
++          <option key={region.locale} value={region.locale}>
++            {region.label}
++          </option>
++        ))}
++      </select>
++    </div>
++  );
++}
+diff --git a/src/pages/ReturnsPolicyPage.tsx b/src/pages/ReturnsPolicyPage.tsx
+index 6710840..9094cfa 100644
+--- a/src/pages/ReturnsPolicyPage.tsx
++++ b/src/pages/ReturnsPolicyPage.tsx
+@@ -1,8 +1,9 @@
+ import { RETURNS_POLICY, RETURNS_POLICY_UPDATED } from '../content/legal/returnsPolicy';
+ import { useDocumentTitle } from '../hooks/useDocumentTitle';
+-import { formatDate } from '../utils/dates';
++import { useLocale } from '../locale/LocaleContext';
+ 
+ export function ReturnsPolicyPage() {
++  const { date } = useLocale();
+   useDocumentTitle('Returns');
+   return (
+     <article className="legal-page">
+@@ -10,7 +11,7 @@ export function ReturnsPolicyPage() {
+       {RETURNS_POLICY.map((paragraph) => (
+         <p key={paragraph}>{paragraph}</p>
+       ))}
+-      <p className="muted">Last updated {formatDate(RETURNS_POLICY_UPDATED)}.</p>
++      <p className="muted">Last updated {date(RETURNS_POLICY_UPDATED)}.</p>
+     </article>
+   );
+ }

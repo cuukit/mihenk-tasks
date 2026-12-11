@@ -1,0 +1,141 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/pricing/discounts.js b/src/pricing/discounts.js
+index 38f2d59..5812c99 100644
+--- a/src/pricing/discounts.js
++++ b/src/pricing/discounts.js
+@@ -20,3 +20,34 @@ export function checkCouponUsable(coupon, subtotalCents, now) {
+     );
+   }
+ }
++
++// Coupon types. Each type is one rule: (coupon, subtotalCents) => discount in
++// cents. Checkout and preview both go through applyDiscount, so a type
++// registered here is all it takes to add one.
++const rules = new Map();
++
++export function registerDiscountRule(type, rule) {
++  if (typeof type !== 'string' || type === '') throw new TypeError('Discount type must be a non-empty string');
++  if (typeof rule !== 'function') throw new TypeError(`Discount rule for "${type}" must be a function`);
++  rules.set(type, rule);
++}
++
++export function isDiscountType(type) {
++  return rules.has(type);
++}
++
++export function discountTypes() {
++  return [...rules.keys()];
++}
++
++// Never less than 0 and never more than the subtotal, whatever the rule says.
++export function applyDiscount(coupon, subtotalCents) {
++  const rule = rules.get(coupon.type);
++  if (!rule) throw new Error(`No discount rule registered for coupon type "${coupon.type}"`);
++  return Math.min(subtotalCents, Math.max(0, Math.floor(rule(coupon, subtotalCents))));
++}
++
++// Percent coupons round down to the cent: the shop never gives away a
++// fraction of a cent.
++registerDiscountRule('percent', (coupon, subtotalCents) => Math.floor((subtotalCents * coupon.value) / 100));
++registerDiscountRule('fixed', (coupon) => coupon.value);
+diff --git a/src/services/couponService.js b/src/services/couponService.js
+index eac2023..6a37ce1 100644
+--- a/src/services/couponService.js
++++ b/src/services/couponService.js
+@@ -1,5 +1,5 @@
+ import { ConflictError, NotFoundError, ValidationError } from '../http/errors.js';
+-import { checkCouponUsable } from '../pricing/discounts.js';
++import { applyDiscount, checkCouponUsable } from '../pricing/discounts.js';
+ import { paginate } from '../util/pagination.js';
+ import { compareStrings } from '../util/strings.js';
+ import { couponPreviewSchema, couponSchema, couponValueErrors } from '../validation/couponSchema.js';
+@@ -41,18 +41,13 @@ export function createCouponService({ repos, clock }) {
+       });
+     },
+ 
+-    // What the storefront shows before checkout. Must agree with what
+-    // orderService charges.
++    // What the storefront shows before checkout. Uses the same rule as
++    // checkout, so the two cannot disagree.
+     preview(code, input) {
+       const { subtotalCents } = validate(couponPreviewSchema, input);
+       const coupon = get(code);
+       checkCouponUsable(coupon, subtotalCents, clock.now());
+-      let discountCents = 0;
+-      if (coupon.type === 'percent') {
+-        discountCents = Math.floor((subtotalCents * coupon.value) / 100);
+-      } else if (coupon.type === 'fixed') {
+-        discountCents = Math.min(coupon.value, subtotalCents);
+-      }
++      const discountCents = applyDiscount(coupon, subtotalCents);
+       return {
+         code: coupon.code,
+         subtotalCents,
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index d12103a..2930790 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -1,7 +1,7 @@
+ import { EVENTS } from '../events/bus.js';
+ import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
+ import { computeTotals, lineTotalCents, subtotalFor } from '../pricing/cart.js';
+-import { checkCouponUsable } from '../pricing/discounts.js';
++import { applyDiscount, checkCouponUsable } from '../pricing/discounts.js';
+ import { paginate } from '../util/pagination.js';
+ import { orderSchema, refundSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+@@ -38,17 +38,6 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+     });
+   }
+ 
+-  function discountFor(coupon, subtotalCents) {
+-    switch (coupon.type) {
+-      case 'percent':
+-        return Math.floor((subtotalCents * coupon.value) / 100);
+-      case 'fixed':
+-        return subtotalCents < coupon.value ? subtotalCents : coupon.value;
+-      default:
+-        throw new Error(`Unsupported coupon type: ${coupon.type}`);
+-    }
+-  }
+-
+   function transition(id, from, to) {
+     const order = get(id);
+     if (order.status !== from) {
+@@ -98,7 +87,7 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+           ]);
+         }
+         checkCouponUsable(coupon, subtotalCents, clock.now());
+-        discountCents = discountFor(coupon, subtotalCents);
++        discountCents = applyDiscount(coupon, subtotalCents);
+       }
+ 
+       const totals = computeTotals({ lines, discountCents }, loyalty.pricingFor(data.customerId));
+diff --git a/src/validation/couponSchema.js b/src/validation/couponSchema.js
+index d6b446c..6ce34dd 100644
+--- a/src/validation/couponSchema.js
++++ b/src/validation/couponSchema.js
+@@ -1,10 +1,20 @@
+-import { integer, isoDateTime, nullable, oneOf, optional, string, boolean } from './schema.js';
++import { discountTypes, isDiscountType } from '../pricing/discounts.js';
++import { integer, isoDateTime, nullable, optional, string, boolean } from './schema.js';
+ 
+-export const COUPON_TYPES = ['percent', 'fixed'];
++// Any type with a registered discount rule.
++function couponType() {
++  return (value, field) => {
++    if (value === undefined) return { errors: [{ field, message: 'is required' }] };
++    if (typeof value !== 'string' || !isDiscountType(value)) {
++      return { errors: [{ field, message: `must be one of: ${discountTypes().join(', ')}` }] };
++    }
++    return { value };
++  };
++}
+ 
+ export const couponSchema = {
+   code: string({ max: 24, pattern: /^[A-Za-z0-9_-]+$/, message: 'must contain only letters, digits, - and _' }),
+-  type: oneOf(COUPON_TYPES),
++  type: couponType(),
+   value: integer({ min: 1 }),
+   minSubtotalCents: optional(integer({ min: 0 })),
+   maxRedemptions: optional(nullable(integer({ min: 1 }))),

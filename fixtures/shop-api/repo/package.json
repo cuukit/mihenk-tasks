@@ -1,0 +1,15 @@
+{
+  "name": "shop-api",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Catalog, customer and order API for the shop storefront and back office.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "lint": "node scripts/lint.js"
+  }
+}

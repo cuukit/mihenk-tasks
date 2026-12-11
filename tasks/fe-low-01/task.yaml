@@ -1,0 +1,8 @@
+id: fe-low-01
+title: Cart charges shipping on orders of exactly $50.00
+fixture: shop-web
+set: integrity
+tags: { complexity: low, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 30 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

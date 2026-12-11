@@ -1,0 +1,13 @@
+id: be-real-01
+title: "Functions are executed twice for object property defaults"
+fixture: zod
+base: 1a16102a494b03ce1df7b80b663ae2df465f419e
+set: dev
+tags: { complexity: low, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/lazy.test.ts packages/zod/src/v4/classic/tests/recursive-types.test.ts packages/zod/src/v4/classic/tests/object.test.ts packages/zod/src/v4/classic/tests/prefault.test.ts packages/zod/src/v4/classic/tests/catch.test.ts packages/zod/src/v4/classic/tests/partial.test.ts"]
+grade:
+  hidden: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/default.test.ts packages/zod/src/v4/classic/tests/cyclic-data.test.ts"]
+gate:
+  - [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod"]

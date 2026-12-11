@@ -1,0 +1,8 @@
+.admin-page h1 { margin-bottom: 0.5rem; }
+.admin-actions { display: inline-flex; gap: 0.5rem; }
+.admin-nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+.admin-nav a { font-weight: 600; color: var(--muted); }
+.admin-nav a.active { color: var(--brand); }
+.admin-toolbar { display: flex; justify-content: space-between; align-items: end; gap: 1rem; margin-bottom: 0.75rem; }
+.admin-export textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 0.8rem; }
+.admin-filter { display: flex; gap: 0.4rem; align-items: center; }

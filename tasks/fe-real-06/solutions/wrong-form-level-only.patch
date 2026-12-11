@@ -1,0 +1,13 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/logic/createFormControl.ts b/src/logic/createFormControl.ts
+index f582dc6..6bd5324 100644
+--- a/src/logic/createFormControl.ts
++++ b/src/logic/createFormControl.ts
+@@ -2391,6 +2391,7 @@ export function createFormControl<
+       array: new Set(),
+       registerName: new Set(),
+       disabled:
++        _options.disabled ||
+         keepStateOptions.keepValues ||
+         keepStateOptions.keepDirtyValues ||
+         keepStateOptions.keepFieldsRef

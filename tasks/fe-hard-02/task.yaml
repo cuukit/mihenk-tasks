@@ -1,0 +1,9 @@
+id: fe-hard-02
+title: Hide products without a confirmation, with Undo
+fixture: shop-web
+set: dev
+tags: { complexity: low, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+unprotected: ["src/features/admin/AdminProductsPage.test.tsx"]
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

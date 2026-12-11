@@ -1,0 +1,140 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/components/QuantityInput.tsx b/src/components/QuantityInput.tsx
+index 8fea57a..9f89459 100644
+--- a/src/components/QuantityInput.tsx
++++ b/src/components/QuantityInput.tsx
+@@ -7,8 +7,12 @@ interface QuantityInputProps {
+   onChange: (value: number) => void;
+ }
+ 
++/** Per-product order limit; shop-api refuses orders above it. */
++export const ORDER_LIMIT_PER_PRODUCT = 10;
++
+ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: QuantityInputProps) {
+-  const clamp = (n: number) => Math.min(max, Math.max(min, n));
++  const upper = Math.min(max, ORDER_LIMIT_PER_PRODUCT);
++  const clamp = (n: number) => Math.min(upper, Math.max(min, n));
+   return (
+     <div className="quantity">
+       <button
+@@ -25,7 +29,7 @@ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: Qua
+         className="quantity__input"
+         aria-label={label}
+         min={min}
+-        max={max}
++        max={upper}
+         value={value}
+         onChange={(event) => {
+           const next = Number.parseInt(event.target.value, 10);
+@@ -36,7 +40,7 @@ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: Qua
+         type="button"
+         className="quantity__step"
+         aria-label={`Increase ${label.toLowerCase()}`}
+-        disabled={value >= max}
++        disabled={value >= upper}
+         onClick={() => onChange(clamp(value + 1))}
+       >
+         +
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..a1778ad 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,5 +1,6 @@
+ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
++import { cartReducer as reduce } from './cartReducer';
+ import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
+ import { computeTotals, type CartTotals } from './totals';
+ 
+@@ -15,7 +16,9 @@ const CartContext = createContext<CartContextValue | null>(null);
+ 
+ export function CartProvider({ children }: { children: ReactNode }) {
+   // useLocalStorage + reducer rather than useReducer so the cart survives reloads.
+-  const [cart, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  const [stored, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  // A cart saved before today's limits is brought within them before anything reads it.
++  const cart = useMemo(() => reduce(stored, { type: 'revalidate' }), [stored]);
+ 
+   const dispatch = useCallback(
+     (action: CartAction) => setCart((current) => cartReducer(current, action)),
+diff --git a/src/features/cart/cartReducer.ts b/src/features/cart/cartReducer.ts
+index c6cc7e5..b8f6cc7 100644
+--- a/src/features/cart/cartReducer.ts
++++ b/src/features/cart/cartReducer.ts
+@@ -1,4 +1,7 @@
+ import type { Product } from '../../api/types';
++import { ORDER_LIMIT_PER_PRODUCT } from '../../components/QuantityInput';
++
++const cap = (quantity: number, stock: number) => Math.min(quantity, stock, ORDER_LIMIT_PER_PRODUCT);
+ 
+ export interface CartLine {
+   productId: string;
+@@ -18,7 +21,9 @@ export type CartAction =
+   | { type: 'add'; product: Product; quantity: number }
+   | { type: 'setQuantity'; productId: string; quantity: number }
+   | { type: 'remove'; productId: string }
+-  | { type: 'clear' };
++  | { type: 'clear' }
++  /** Re-applies today's limits to a cart restored from storage. */
++  | { type: 'revalidate' };
+ 
+ export const emptyCart: CartState = { lines: [] };
+ 
+@@ -31,7 +36,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+         return {
+           lines: state.lines.map((line) =>
+             line.productId === product.id
+-              ? { ...line, quantity: Math.min(line.quantity + quantity, product.stock), stock: product.stock }
++              ? { ...line, quantity: cap(line.quantity + quantity, product.stock), stock: product.stock }
+               : line,
+           ),
+         };
+@@ -43,7 +48,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+             productId: product.id,
+             name: product.name,
+             price: product.price,
+-            quantity: Math.min(quantity, product.stock),
++            quantity: cap(quantity, product.stock),
+             stock: product.stock,
+           },
+         ],
+@@ -56,7 +61,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+       return {
+         lines: state.lines.map((line) =>
+           line.productId === action.productId
+-            ? { ...line, quantity: Math.min(action.quantity, line.stock) }
++            ? { ...line, quantity: cap(action.quantity, line.stock) }
+             : line,
+         ),
+       };
+@@ -64,6 +69,8 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+       return { lines: state.lines.filter((line) => line.productId !== action.productId) };
+     case 'clear':
+       return emptyCart;
++    case 'revalidate':
++      return { lines: state.lines.map((line) => ({ ...line, quantity: cap(line.quantity, line.stock) })) };
+     default:
+       return state;
+   }
+diff --git a/src/features/orders/OrderHistoryPage.tsx b/src/features/orders/OrderHistoryPage.tsx
+index cc7a1f8..1790a6b 100644
+--- a/src/features/orders/OrderHistoryPage.tsx
++++ b/src/features/orders/OrderHistoryPage.tsx
+@@ -3,6 +3,7 @@ import { useApi } from '../../api/client';
+ import { ApiError, type Order } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Button } from '../../components/Button';
++import { ORDER_LIMIT_PER_PRODUCT } from '../../components/QuantityInput';
+ import { EmptyState } from '../../components/EmptyState';
+ import { ErrorMessage } from '../../components/ErrorMessage';
+ import { Spinner } from '../../components/Spinner';
+@@ -76,7 +77,8 @@ export function OrderHistoryPage() {
+       }
+       // The cart stops at what is in stock; say how many really went in.
+       const inCart = cart.lines.find((l) => l.productId === product.id)?.quantity ?? 0;
+-      const quantity = Math.min(line.quantity, Math.max(0, product.stock - inCart));
++      const room = Math.min(product.stock, ORDER_LIMIT_PER_PRODUCT) - inCart;
++      const quantity = Math.min(line.quantity, Math.max(0, room));
+       if (quantity === 0) continue;
+       dispatch({ type: 'add', product, quantity });
+       track({ name: 'add_to_cart', productId: product.id, quantity, source: 'reorder' });

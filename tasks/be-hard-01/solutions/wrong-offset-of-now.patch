@@ -1,0 +1,24 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/util/storeCalendar.js b/src/util/storeCalendar.js
+index f1947dc..8d8eb55 100644
+--- a/src/util/storeCalendar.js
++++ b/src/util/storeCalendar.js
+@@ -54,14 +54,15 @@ export function parseDayRange(query, fallback, { maxDays = 92 } = {}) {
+ // The shop's calendar: which store day an instant falls on, and which
+ // instants a store day spans.
+ export function createStoreCalendar({ timeZone, clock }) {
+-  const offsetMs = offsetMinutes(timeZone, clock.now()) * MINUTE_MS;
++  // Looked up on every call so a long-running process follows DST changes.
++  const offsetMs = () => offsetMinutes(timeZone, clock.now()) * MINUTE_MS;
+ 
+   function dayOf(date) {
+-    return new Date(new Date(date).getTime() + offsetMs).toISOString().slice(0, 10);
++    return new Date(new Date(date).getTime() + offsetMs()).toISOString().slice(0, 10);
+   }
+ 
+   function startOf(day) {
+-    return new Date(Date.parse(`${day}T00:00:00Z`) - offsetMs);
++    return new Date(Date.parse(`${day}T00:00:00Z`) - offsetMs());
+   }
+ 
+   // [start, end) of the store day, as instants.

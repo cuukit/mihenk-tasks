@@ -1,0 +1,249 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..0a8bec0 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,14 +1,18 @@
+ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
++import type { Promotion } from '../../api/types';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+ import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
+ import { computeTotals, type CartTotals } from './totals';
+ 
+ const STORAGE_KEY = 'shop-web:cart:v2';
++const PROMOTION_KEY = 'shop-web:promotion:v1';
+ 
+ interface CartContextValue {
+   cart: CartState;
+   totals: CartTotals;
+   dispatch: (action: CartAction) => void;
++  promotion: Promotion | null;
++  setPromotion: (promotion: Promotion | null) => void;
+ }
+ 
+ const CartContext = createContext<CartContextValue | null>(null);
+@@ -16,13 +20,21 @@ const CartContext = createContext<CartContextValue | null>(null);
+ export function CartProvider({ children }: { children: ReactNode }) {
+   // useLocalStorage + reducer rather than useReducer so the cart survives reloads.
+   const [cart, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  const [promotion, setPromotion] = useLocalStorage<Promotion | null>(PROMOTION_KEY, null);
+ 
+   const dispatch = useCallback(
+-    (action: CartAction) => setCart((current) => cartReducer(current, action)),
+-    [setCart],
++    (action: CartAction) => {
++      setCart((current) => cartReducer(current, action));
++      // A code belongs to one cart: emptying it (or placing the order) drops the code too.
++      if (action.type === 'clear') setPromotion(null);
++    },
++    [setCart, setPromotion],
+   );
+ 
+-  const value = useMemo(() => ({ cart, totals: computeTotals(cart.lines), dispatch }), [cart, dispatch]);
++  const value = useMemo(
++    () => ({ cart, totals: computeTotals(cart.lines, promotion), dispatch, promotion, setPromotion }),
++    [cart, dispatch, promotion, setPromotion],
++  );
+ 
+   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+ }
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index be98156..922d237 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -1,13 +1,16 @@
+ import { formatMoney } from '../../utils/money';
++import { PromoCodeForm } from './PromoCodeForm';
+ import type { CartTotals } from './totals';
+ 
+ interface CartSummaryProps {
+   totals: CartTotals;
+   /** The free-shipping nudge only makes sense while the cart can still change. */
+   showShippingHint?: boolean;
++  /** The cart lets people enter a code; checkout only shows the one applied. */
++  promoCodeEditable?: boolean;
+ }
+ 
+-export function CartSummary({ totals, showShippingHint = true }: CartSummaryProps) {
++export function CartSummary({ totals, showShippingHint = true, promoCodeEditable = true }: CartSummaryProps) {
+   return (
+     <section className="cart-summary" aria-label="Order summary">
+       <h2 className="cart-summary__title">Order summary</h2>
+@@ -17,6 +20,12 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+             <th scope="row">Subtotal</th>
+             <td>{formatMoney(totals.subtotal)}</td>
+           </tr>
++          {totals.discount > 0 && (
++            <tr>
++              <th scope="row">Discount ({totals.promoCode})</th>
++              <td>{formatMoney(-totals.discount)}</td>
++            </tr>
++          )}
+           <tr>
+             <th scope="row">Shipping</th>
+             <td>{totals.shipping === 0 ? 'Free' : formatMoney(totals.shipping)}</td>
+@@ -30,6 +39,7 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+       {showShippingHint && totals.shipping > 0 && (
+         <p className="cart-summary__hint">Add {formatMoney(totals.freeShippingRemaining)} more to get free shipping.</p>
+       )}
++      {promoCodeEditable && <PromoCodeForm />}
+     </section>
+   );
+ }
+diff --git a/src/features/cart/PromoCodeForm.tsx b/src/features/cart/PromoCodeForm.tsx
+new file mode 100644
+index 0000000..5d5bd7d
+--- /dev/null
++++ b/src/features/cart/PromoCodeForm.tsx
+@@ -0,0 +1,67 @@
++import { useState, type FormEvent } from 'react';
++import { useApi } from '../../api/client';
++import { Button } from '../../components/Button';
++import { Field } from '../../components/Field';
++import { useCart } from './CartContext';
++
++export function PromoCodeForm() {
++  const api = useApi();
++  const { promotion, setPromotion } = useCart();
++  const [code, setCode] = useState('');
++  const [error, setError] = useState<string | undefined>();
++  const [checking, setChecking] = useState(false);
++
++  if (promotion) {
++    return (
++      <div className="promo-code promo-code--applied">
++        <p>{promotion.code} applied</p>
++        <Button size="sm" variant="link" onClick={() => setPromotion(null)}>
++          Remove code
++        </Button>
++      </div>
++    );
++  }
++
++  const onSubmit = async (event: FormEvent) => {
++    event.preventDefault();
++    const trimmed = code.trim();
++    if (trimmed === '') return;
++    setChecking(true);
++    try {
++      const found = await api.getPromotion(trimmed);
++      if (found) {
++        setPromotion(found);
++        setCode('');
++        setError(undefined);
++      } else {
++        setError('This code is not valid.');
++      }
++    } catch {
++      setError('Could not check the code. Try again.');
++    } finally {
++      setChecking(false);
++    }
++  };
++
++  return (
++    <form className="promo-code" onSubmit={onSubmit} noValidate>
++      <Field label="Promo code" error={error}>
++        {(control) => (
++          <input
++            {...control}
++            name="promoCode"
++            autoComplete="off"
++            value={code}
++            onChange={(event) => {
++              setCode(event.target.value);
++              setError(undefined);
++            }}
++          />
++        )}
++      </Field>
++      <Button type="submit" size="sm" disabled={checking}>
++        Apply
++      </Button>
++    </form>
++  );
++}
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..f474878 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -1,3 +1,4 @@
++import type { Promotion } from '../../api/types';
+ import type { CartLine } from './cartReducer';
+ 
+ /** Free-shipping threshold on the merchandise subtotal, in cents. */
+@@ -7,25 +8,40 @@ export const SHIPPING_FLAT_RATE = 499;
+ export interface CartTotals {
+   itemCount: number;
+   subtotal: number;
++  /** Promotion discount in cents, taken off the subtotal. */
++  discount: number;
++  /** The applied promotion's code, as the API spells it. */
++  promoCode: string | null;
+   shipping: number;
+   total: number;
+   /** How much more qualifies the cart for free shipping; 0 once it does. */
+   freeShippingRemaining: number;
+ }
+ 
+-export function computeTotals(lines: CartLine[]): CartTotals {
++export function computeTotals(lines: CartLine[], promotion: Promotion | null = null): CartTotals {
+   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
+   const subtotal = lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
+   if (itemCount === 0) {
+-    return { itemCount, subtotal: 0, shipping: 0, total: 0, freeShippingRemaining: FREE_SHIPPING_THRESHOLD };
++    return {
++      itemCount,
++      subtotal: 0,
++      discount: 0,
++      promoCode: promotion?.code ?? null,
++      shipping: 0,
++      total: 0,
++      freeShippingRemaining: FREE_SHIPPING_THRESHOLD,
++    };
+   }
+-  const freeShipping = subtotal > FREE_SHIPPING_THRESHOLD;
++  const discount = promotion ? Math.round((subtotal * promotion.percentOff) / 100) : 0;
++  const freeShipping = subtotal - discount > FREE_SHIPPING_THRESHOLD;
+   const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
+   return {
+     itemCount,
+     subtotal,
++    discount,
++    promoCode: promotion?.code ?? null,
+     shipping,
+-    total: subtotal + shipping,
++    total: subtotal - discount + shipping,
+     freeShippingRemaining: Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal),
+   };
+ }
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..a517180 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -23,7 +23,7 @@ import './checkout.css';
+ export function CheckoutPage() {
+   const api = useApi();
+   const navigate = useNavigate();
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, totals, dispatch, promotion } = useCart();
+   const [values, setValues] = useState<CheckoutValues>(emptyCheckout);
+   const [errors, setErrors] = useState<CheckoutErrors>({});
+   const [submitting, setSubmitting] = useState(false);
+@@ -71,6 +71,7 @@ export function CheckoutPage() {
+       const order = await api.createOrder({
+         customer: values,
+         lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
++        promoCode: promotion?.code,
+       });
+       rememberOrder(order.id);
+       track({ name: 'order_placed', orderId: order.id, total: order.total });
+@@ -151,7 +152,7 @@ export function CheckoutPage() {
+         </Button>
+       </form>
+       <aside>
+-        <CartSummary totals={totals} showShippingHint={false} />
++        <CartSummary totals={totals} showShippingHint={false} promoCodeEditable={false} />
+         <DispatchNote />
+       </aside>
+     </div>

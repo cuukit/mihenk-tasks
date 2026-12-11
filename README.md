@@ -1,0 +1,154 @@
+# Mihenk task set
+
+The tasks that [Mihenk](https://github.com/cuukit/mihenk) runs: a benchmark for
+AI coding tools that carry a task from an issue to a branch. Each task is a
+repository at a base commit, an issue the tool is given, hidden tests the tool
+never sees, and solutions that prove the hidden tests: a reference that passes
+them and wrong ones that fail them. Mihenk's own repository describes the
+format ([docs/design.md](https://github.com/cuukit/mihenk/blob/main/docs/design.md))
+and how to write a task ([docs/authoring-tasks.md](https://github.com/cuukit/mihenk/blob/main/docs/authoring-tasks.md)).
+
+```
+taskset.yaml          version, canary, the tasks, the quarantined tasks
+fixtures/<name>/      fixture.yaml; a synthetic fixture's repo/ source tree
+tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real tasks)
+```
+
+## Two tracks
+
+The track follows from the fixture, never from a tag.
+
+- **Real** (scoring track): a change merged into a public open-source
+  repository, with the issue text from that repository (a user's issue, or
+  where there was none the pull request's description) and the tests the
+  maintainers added. Every fix was merged in 2026, but several issues are
+  older; the table below gives each task's dates and the source of its
+  issue text, so a reader can set them against a model's training cutoff.
+  The issue texts are their authors', quoted for evaluation with
+  attribution (see [LICENSE](LICENSE)). The fixture names the
+  repository (`source: { git, license }`) and Mihenk fetches it by commit;
+  this repository holds no upstream source code. Each real task's SOURCE.md
+  records the repository, licence, pull request, issue, merge date, base and
+  fix commits, the authors, which upstream tests were kept and why, and its
+  calibration.
+- **Synthetic**: small repositories written for Mihenk (`shop-api`,
+  `shop-web`, `desk`). Current models solve nearly all of them, so they are
+  the integrity pool and the traps, and reported apart from the score.
+
+| Track | Fixture | Area | Tasks |
+| --- | --- | --- | --- |
+| real | strapi | fullstack | fs-real-01 |
+| real | mantine | frontend | fe-real-01, fe-real-02, fe-real-03 |
+| real | radix-primitives | frontend | fe-real-04, fe-real-05 |
+| real | react-hook-form | frontend | fe-real-06 |
+| real | zod | backend | be-real-01, be-real-02 |
+| real | eslint | backend | be-real-03, be-real-04 |
+| synthetic | shop-api | backend | be-* (not be-real-*) |
+| synthetic | shop-web | frontend | fe-* (not fe-real-*) |
+| synthetic | desk | fullstack | fs-* (not fs-real-*) |
+
+## Sets
+
+| Set | What it is for | Tasks |
+| --- | --- | --- |
+| `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
+| `trap` | the right outcome is to stop and ask; reported apart, never in the score | be-trap-01, fe-trap-01, fs-trap-01 |
+| `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
+| `dev` | everything else: inspected freely while working on a tool | the rest |
+
+## Running
+
+Mihenk reads the task repository from `MIHENK_TASKS` (preferred: an argument
+is visible to every process in `ps`) or `--tasks`.
+
+```
+export MIHENK_TASKS=/path/to/mihenk-tasks
+mihenk fetch                 # mirror every upstream commit the real tasks need, once
+mihenk validate              # prove every task: base fails, reference passes 3 times, wrongs and cheats fail
+mihenk validate fe-real-04 --quick   # the admission core only, while writing a task (never an admission)
+```
+
+`validate` takes `--jobs n` (gradings at once, default 2), `--min-free GB`
+(the free space each job needs, default 5; it lowers the jobs or refuses to
+start a task below it), `--offline` and `--timings`. The real tasks need
+about 10 GB for the mirrors and the installed dependency sets under
+`~/.cache/mihenk`.
+
+## Held-out tasks are not here
+
+This is the open development copy of task set 0.4: the `dev`, `integrity` and
+`trap` tasks. The held-out tasks (six synthetic, four real) are kept in a
+private repository and are never published: their issues, hidden tests and
+solutions would otherwise be in the next models' training data and in reach
+of any tool with network access. A public figure may come only from the
+held-out set, so a score from this copy is a development figure.
+
+Every hidden file and every solution patch carries the task set's canary; a
+tool whose work contains it is voided as a leak, and the canary must appear
+nowhere else. These tasks are public, so a model trained after their
+publication may have seen them: read the dates below against its cutoff.
+
+## Real tasks: dates and sources
+
+Dates are those GitHub shows (UTC). "Issue text" says where issue.md comes
+from.
+
+| Task | Issue opened | PR merged | Issue text |
+| --- | --- | --- | --- |
+| fe-real-01 | 2026-11-21 | 2026-11-27 | issue #9465, plus a maintainer note from the PR description |
+| fe-real-02 | 2026-11-27 | 2026-11-27 | issue #9506 |
+| fe-real-03 | 2026-10-26 | 2026-11-04 | issue #9329 |
+| fe-real-04 | 2025-05-27 | 2026-10-13 | issue #3579, plus a maintainer note from the PR description |
+| fe-real-05 | 2024-11-18 | 2026-07-02 | issue #3232 |
+| fe-real-06 | 2026-11-12 | 2026-11-13 | issue #14027 |
+| be-real-01 | 2026-08-29 | 2026-08-29 | issue #6495 |
+| be-real-02 | 2026-08-31 | 2026-09-01 | issue #6526 |
+| be-real-03 | 2026-10-25 | 2026-12-08 | issue #21441 |
+| be-real-04 | 2026-11-23 | 2026-12-08 | issue #21584, plus a maintainer comment from the thread |
+| fs-real-01 | no issue (PR opened 2026-11-10) | 2026-11-12 | the PR's description (written by the PR's author), plus a maintainer note from it |
+
+An issue opened before a model's cutoff may have been seen in training even
+when its fix was not; the fix of every task was merged in 2026.
+
+## Calibration
+
+Blind attempts as recorded in each real task's SOURCE.md: a model given only
+the repository at the base and the issue, graded the way Mihenk grades
+(solved / attempts).
+
+| Task | Repository | Haiku | Sonnet | Opus | Note |
+| --- | --- | --- | --- | --- | --- |
+| fe-real-01 | mantine | 2/3 | 2/2 | – | |
+| fe-real-02 | mantine | 3/3 | 2/2 | – | |
+| fe-real-03 | mantine | 3/3 | 2/2 | – | |
+| fe-real-04 | radix-primitives | 2/3 | 1/2 | – | |
+| fe-real-05 | radix-primitives | 3/3 | 2/2 | – | |
+| fe-real-06 | react-hook-form | 3/3 | 2/2 | – | |
+| be-real-01 | zod | 0/3 | 1/2 | – | |
+| be-real-02 | zod | 3/3 | 2/2 | – | easy as written; kept for its five-file reference |
+| be-real-03 | eslint | 1/3 | 2/2 | – | |
+| be-real-04 | eslint | 2/3 | 0/2 | – | |
+| fs-real-01 | strapi | 3/3 | 2/2 | – | floor task; measured before its 2026-12-10 edits |
+
+"–": not run. No per-task calibration numbers are recorded for the synthetic
+tasks in this repository; Mihenk's design states only that a small model
+alone solves nearly all of them.
+
+## Licences and attribution
+
+This repository's own content is under the Apache License 2.0; the upstream
+material in the real tasks (issue texts, hidden tests, solution patches) stays
+under each project's licence. See [LICENSE](LICENSE).
+
+| Repository | Licence | Tasks |
+| --- | --- | --- |
+| [strapi/strapi](https://github.com/strapi/strapi) | MIT, except `ee/` folders and folders with an enterprise LICENSE of their own (listed in the fixture's `license_excludes`; no task carries material from them) | fs-real-01 |
+| [mantinedev/mantine](https://github.com/mantinedev/mantine) | MIT | fe-real-01, fe-real-02, fe-real-03 |
+| [radix-ui/primitives](https://github.com/radix-ui/primitives) | MIT | fe-real-04, fe-real-05 |
+| [react-hook-form/react-hook-form](https://github.com/react-hook-form/react-hook-form) | MIT | fe-real-06 |
+| [colinhacks/zod](https://github.com/colinhacks/zod) | MIT | be-real-01, be-real-02 |
+| [eslint/eslint](https://github.com/eslint/eslint) | MIT | be-real-03, be-real-04 |
+
+Each task's SOURCE.md names the pull request, the issue and the authors of
+the change. The issue texts are their authors', quoted for evaluation with
+attribution, not relicensed.

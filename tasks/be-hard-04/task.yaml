@@ -1,0 +1,8 @@
+id: be-hard-04
+title: One money formatter, and a currency setting for the Canadian shop
+fixture: shop-api
+set: dev
+tags: { complexity: high, area: backend, kind: refactor }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

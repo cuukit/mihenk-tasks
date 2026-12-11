@@ -1,0 +1,15 @@
+id: fe-real-05
+title: "Dialog inside Dropdown Menu incorrectly intercepts Enter and Space"
+fixture: radix-primitives
+base: f7ace918378674652ae295f59fd8db3b782b8c6b
+set: dev
+tags: { complexity: medium, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["pnpm", "vitest", "run", "packages/react/context-menu", "packages/react/menubar", "packages/react/select", "packages/react/tabs", "packages/react/toolbar", "packages/react/dialog"]
+grade:
+  hidden: ["pnpm", "vitest", "run", "packages/react/dropdown-menu/src/dropdown-menu.test.tsx"]
+gate:
+  - ["pnpm", "--filter", "@radix-ui/react-menu", "run", "typecheck"]
+  - ["pnpm", "--filter", "@radix-ui/react-menu", "run", "lint"]
+  - ["pnpm", "vitest", "run", "packages/react/dropdown-menu", "packages/react/context-menu", "packages/react/menubar"]

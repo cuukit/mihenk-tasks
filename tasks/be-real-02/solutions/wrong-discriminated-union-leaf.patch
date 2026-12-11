@@ -1,0 +1,15 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/zod/src/v4/core/memoizer.ts b/packages/zod/src/v4/core/memoizer.ts
+index a967693..2163bff 100644
+--- a/packages/zod/src/v4/core/memoizer.ts
++++ b/packages/zod/src/v4/core/memoizer.ts
+@@ -81,6 +81,9 @@ function isRecursive(inst: $ZodType, stack: Set<object>): boolean {
+       check(def.valueType);
+       break;
+     case "union":
++      // a discriminated union dispatches on its tag and builds its options' tag lookup eagerly; walking
++      // options that are rebuilt on every read never ends, so treat it as a leaf
++      if (def.discriminator !== undefined) break;
+       for (const el of def.options) check(el);
+       break;
+     case "intersection":

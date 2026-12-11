@@ -1,0 +1,251 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-hard-02 wrong-portal-still-reopens
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..117eba7 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -25,6 +25,10 @@ export function registerTicketRoutes(router: Router, services: Services, repos:
+     return { body: services.tickets.update(id, await body(), userId) };
+   });
+ 
++  router.post('/api/tickets/:id/follow-up', ({ params, userId }) => {
++    return { status: 201, body: services.tickets.followUp(ticketIdParam(params.id), userId) };
++  });
++
+   router.get('/api/tickets/:id/activity', ({ params }) => {
+     const ticket = services.tickets.get(ticketIdParam(params.id));
+     return { body: repos.activity.listByTicket(ticket.id) };
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 2255d10..e4691cd 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -105,6 +105,7 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       updatedAt: resolvedAt ?? createdAt,
+       slaDueAt,
+       resolvedAt,
++      followUpOf: null,
+     });
+     repos.activity.insert({ ticketId: ticket.id, actorId: null, kind: 'created', from: null, to: null, at: createdAt });
+   }
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..fa6222b 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -15,6 +15,7 @@ export interface TicketService {
+   get(id: number): Ticket;
+   create(raw: unknown, actorId?: string | null): Ticket;
+   update(id: number, raw: unknown, actorId?: string | null): Ticket;
++  followUp(id: number, actorId?: string | null): Ticket;
+ }
+ 
+ export function createTicketService(repos: Repositories, clock: Clock, bus: EventBus): TicketService {
+@@ -65,6 +66,29 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         updatedAt: now,
+         slaDueAt: computeSlaDueAt(now, input.priority),
+         resolvedAt: null,
++        followUpOf: null,
++      });
++      bus.publish({ type: 'ticket.created', ticket, actorId: actor(actorId) });
++      return ticket;
++    },
++
++    followUp(id, actorId = null) {
++      const closed = requireTicket(id);
++      if (closed.status !== 'closed') throw new TransitionError('Only a closed ticket can get a follow-up.');
++      const now = clock.now().toISOString();
++      const ticket = repos.tickets.insert({
++        title: `Follow-up to #${closed.id}: ${closed.title}`,
++        description: closed.description,
++        requester: closed.requester,
++        priority: closed.priority,
++        assigneeId: null,
++        labels: [...closed.labels],
++        status: 'open',
++        createdAt: now,
++        updatedAt: now,
++        slaDueAt: computeSlaDueAt(now, closed.priority),
++        resolvedAt: null,
++        followUpOf: closed.id,
+       });
+       bus.publish({ type: 'ticket.created', ticket, actorId: actor(actorId) });
+       return ticket;
+diff --git a/server/test/tickets.api.test.ts b/server/test/tickets.api.test.ts
+index 98f91a3..9e7094c 100644
+--- a/server/test/tickets.api.test.ts
++++ b/server/test/tickets.api.test.ts
+@@ -74,16 +74,31 @@ describe('tickets API', () => {
+     assert.equal(reopened.body.resolvedAt, null);
+   });
+ 
+-  it('reopens a closed ticket and clears its resolution time', async () => {
++  it('does not reopen a closed ticket', async () => {
+     const created = await api.request('POST', '/api/tickets', validTicket);
+     const id = created.body.id;
+     await api.request('PATCH', `/api/tickets/${id}`, { status: 'closed' });
+-    api.clock.advance(60_000);
+     const res = await api.request('PATCH', `/api/tickets/${id}`, { status: 'open' });
+-    assert.equal(res.status, 200);
++    assert.equal(res.status, 409);
++    assert.equal(res.body.error.code, 'invalid_transition');
++  });
++
++  it('opens a follow-up to a closed ticket', async () => {
++    const created = await api.request('POST', '/api/tickets', { ...validTicket, priority: 'high', labels: ['vpn'] });
++    const id = created.body.id;
++    const early = await api.request('POST', `/api/tickets/${id}/follow-up`);
++    assert.equal(early.status, 409);
++    await api.request('PATCH', `/api/tickets/${id}`, { status: 'closed' });
++    api.clock.advance(60_000);
++    const res = await api.request('POST', `/api/tickets/${id}/follow-up`);
++    assert.equal(res.status, 201);
++    assert.equal(res.body.title, `Follow-up to #${id}: ${validTicket.title}`);
++    assert.equal(res.body.followUpOf, id);
+     assert.equal(res.body.status, 'open');
+-    assert.equal(res.body.resolvedAt, null);
+-    assert.equal(res.body.slaDueAt, created.body.slaDueAt);
++    assert.equal(res.body.priority, 'high');
++    assert.deepEqual(res.body.labels, ['vpn']);
++    assert.equal(res.body.requester, validTicket.requester);
++    assert.equal(created.body.followUpOf, null);
+   });
+ 
+   it('assigns, reassigns and unassigns a ticket', async () => {
+diff --git a/shared/status.test.ts b/shared/status.test.ts
+index fe964f1..eb1d0f1 100644
+--- a/shared/status.test.ts
++++ b/shared/status.test.ts
+@@ -13,8 +13,8 @@ describe('status workflow', () => {
+     expect(canTransition('resolved', 'in_progress')).toBe(false);
+   });
+ 
+-  it('lets a closed ticket only be reopened', () => {
+-    expect(canTransition('closed', 'open')).toBe(true);
++  it('never moves a closed ticket again', () => {
++    expect(canTransition('closed', 'open')).toBe(false);
+     expect(canTransition('closed', 'resolved')).toBe(false);
+     expect(canTransition('closed', 'in_progress')).toBe(false);
+   });
+diff --git a/shared/status.ts b/shared/status.ts
+index 32176ff..0e3263a 100644
+--- a/shared/status.ts
++++ b/shared/status.ts
+@@ -7,12 +7,15 @@ export const STATUS_LABELS: Record<Status, string> = {
+   closed: 'Closed',
+ };
+ 
+-/** Where a ticket may go from each status. Staying in the same status is always allowed. */
++/**
++ * Where a ticket may go from each status. Staying in the same status is always allowed.
++ * Closed is final: if the problem comes back, the desk opens a follow-up ticket.
++ */
+ export const TRANSITIONS: Record<Status, readonly Status[]> = {
+   open: ['in_progress', 'resolved', 'closed'],
+   in_progress: ['open', 'resolved', 'closed'],
+   resolved: ['open', 'closed'],
+-  closed: ['open'],
++  closed: [],
+ };
+ 
+ export function canTransition(from: Status, to: Status): boolean {
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..8a312be 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -34,6 +34,8 @@ export interface Ticket {
+   slaDueAt: string;
+   /** When the ticket was last resolved or closed; null while it is open. */
+   resolvedAt: string | null;
++  /** The closed ticket this one follows up on, or null. */
++  followUpOf: number | null;
+ }
+ 
+ /** What list endpoints return for a ticket: everything but the description. */
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..962552d 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -47,6 +47,7 @@ export interface ApiClient {
+   listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
++  createFollowUp(id: number): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+@@ -118,6 +119,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     },
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
++    createFollowUp: (id) => request('POST', `/api/tickets/${id}/follow-up`),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+diff --git a/web/src/pages/TicketDetailPage.test.tsx b/web/src/pages/TicketDetailPage.test.tsx
+index 309c753..0aa4ea6 100644
+--- a/web/src/pages/TicketDetailPage.test.tsx
++++ b/web/src/pages/TicketDetailPage.test.tsx
+@@ -24,7 +24,7 @@ describe('TicketDetailPage', () => {
+   it('offers only the moves the workflow allows', async () => {
+     renderApp(server, { path: '/tickets/13' });
+     const actions = await screen.findByRole('group', { name: 'Change status' });
+-    expect(within(actions).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reopen']);
++    expect(within(actions).getAllByRole('button').map((b) => b.textContent)).toEqual(['Create follow-up']);
+   });
+ 
+   it('resolves a ticket', async () => {
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index c322720..87d08f0 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -15,7 +15,7 @@ import { TimeLog } from '../components/TimeLog.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+-import { Link } from '../router.tsx';
++import { Link, useRouter } from '../router.tsx';
+ 
+ const ACTION_LABELS: Record<Status, string> = {
+   open: 'Reopen',
+@@ -27,8 +27,19 @@ const ACTION_LABELS: Record<Status, string> = {
+ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket: Ticket): void }) {
+   const api = useApi();
+   const assignee = useUserName(ticket.assigneeId);
++  const { navigate } = useRouter();
+   const [failure, setFailure] = useState<unknown>();
+ 
++  async function followUp() {
++    setFailure(undefined);
++    try {
++      const next = await api.createFollowUp(ticket.id);
++      navigate(`/tickets/${next.id}`);
++    } catch (error) {
++      setFailure(error);
++    }
++  }
++
+   async function move(status: Status) {
+     setFailure(undefined);
+     try {
+@@ -71,6 +82,11 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+         <dt>Labels</dt>
+         <dd>{ticket.labels.length > 0 ? <LabelList labels={ticket.labels} /> : 'None'}</dd>
+       </dl>
++      {ticket.followUpOf !== null && (
++        <p>
++          <Link to={`/tickets/${ticket.followUpOf}`}>Follow-up to #{ticket.followUpOf}</Link>
++        </p>
++      )}
+ 
+       <div className="status-actions" role="group" aria-label="Change status">
+         {TRANSITIONS[ticket.status].map((status) => (
+@@ -78,6 +94,11 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+             {ACTION_LABELS[status]}
+           </button>
+         ))}
++        {ticket.status === 'closed' && (
++          <button type="button" onClick={followUp}>
++            Create follow-up
++          </button>
++        )}
+       </div>
+       {failure !== undefined && <ErrorMessage error={failure} />}
+ 

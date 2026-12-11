@@ -1,0 +1,171 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/app.js b/src/app.js
+index 5dd72a1..ba437db 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -4,6 +4,7 @@ import { loadConfig, mergeConfig } from './config.js';
+ import { AppError, MethodNotAllowedError, toErrorResponse } from './http/errors.js';
+ import { createLogger } from './http/logger.js';
+ import { authenticate, authorize } from './http/middleware/apiKey.js';
++import { createIdempotency } from './http/middleware/idempotency.js';
+ import { requestIdFor } from './http/middleware/requestId.js';
+ import { parseRequestUrl, readJsonBody } from './http/request.js';
+ import { send, sendJson } from './http/response.js';
+@@ -29,7 +30,8 @@ export function createApp(options = {}) {
+   const services = createServices({ repos, clock, config });
+   if (options.seed) seedStore(services);
+ 
+-  const router = buildRouter({ services, config });
++  const idempotency = createIdempotency({ repo: repos.idempotency, clock, ttlMs: config.idempotency.ttlMs });
++  const router = buildRouter({ services, config, idempotency });
+   const logger = createLogger({ enabled: config.logRequests });
+ 
+   async function handle(req, res) {
+diff --git a/src/config.js b/src/config.js
+index 8194c2e..0ff7f0e 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -29,6 +29,10 @@ const DEFAULTS = {
+   catalog: { cacheListings: true },
+   bodyLimitBytes: 1_000_000,
+   logRequests: false,
++  idempotency: {
++    // How long a successful response is remembered for its Idempotency-Key.
++    ttlMs: 24 * 60 * 60 * 1000,
++  },
+ };
+ 
+ export function loadConfig(env = process.env) {
+diff --git a/src/http/middleware/idempotency.js b/src/http/middleware/idempotency.js
+new file mode 100644
+index 0000000..bf76aff
+--- /dev/null
++++ b/src/http/middleware/idempotency.js
+@@ -0,0 +1,62 @@
++import { UnprocessableError, ValidationError } from '../errors.js';
++
++// Printable ASCII without space, 1-255 characters.
++const KEY_PATTERN = /^[\x21-\x7E]{1,255}$/;
++
++// Makes a route safe to retry: a request carrying an Idempotency-Key that
++// already succeeded for the same client gets the stored response back instead
++// of running again. Failed requests are not stored, so they can be retried.
++export function createIdempotency({ repo, clock, ttlMs }) {
++  function keyFrom(req) {
++    const key = req.headers['idempotency-key'];
++    if (key === undefined) return undefined;
++    if (!KEY_PATTERN.test(key)) {
++      throw new ValidationError('Invalid Idempotency-Key header', [
++        { field: 'Idempotency-Key', message: 'must be 1-255 printable ASCII characters without spaces' },
++      ]);
++    }
++    return key;
++  }
++
++  return {
++    wrap(handler) {
++      return async (ctx) => {
++        const key = keyFrom(ctx.req);
++        if (key === undefined) return handler(ctx);
++
++        const { client, body } = ctx;
++        const scope = `${client.clientId}\u0000${key}`;
++        const fingerprint = JSON.stringify(body ?? null);
++        const now = clock.now();
++        const remembered = repo.get(scope);
++        if (remembered && Date.parse(remembered.expiresAt) > now.getTime()) {
++          if (remembered.fingerprint !== fingerprint) {
++            throw new UnprocessableError(
++              'IDEMPOTENCY_KEY_REUSED',
++              'This Idempotency-Key was already used with a different request body',
++            );
++          }
++          return {
++            status: remembered.status,
++            body: remembered.body,
++            headers: { 'idempotent-replayed': 'true' },
++          };
++        }
++
++        const result = await handler(ctx);
++        const status = result.status ?? 200;
++        if (status >= 200 && status < 300) {
++          repo.insert({
++            scope,
++            fingerprint,
++            status,
++            body: result.body,
++            createdAt: now.toISOString(),
++            expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
++          });
++        }
++        return result;
++      };
++    },
++  };
++}
+diff --git a/src/persistence/repositories/idempotencyRepository.js b/src/persistence/repositories/idempotencyRepository.js
+new file mode 100644
+index 0000000..1e29969
+--- /dev/null
++++ b/src/persistence/repositories/idempotencyRepository.js
+@@ -0,0 +1,7 @@
++import { createBaseRepository } from './baseRepository.js';
++
++// Remembered responses of idempotent requests, keyed by `scope`
++// (the API client and the Idempotency-Key it sent).
++export function createIdempotencyRepository(store) {
++  return createBaseRepository(store, 'idempotencyKeys', { keyField: 'scope' });
++}
+diff --git a/src/persistence/repositories/index.js b/src/persistence/repositories/index.js
+index 5dc1b5f..45b7bd4 100644
+--- a/src/persistence/repositories/index.js
++++ b/src/persistence/repositories/index.js
+@@ -2,6 +2,7 @@ import { createAuditRepository } from './auditRepository.js';
+ import { createCategoryRepository } from './categoryRepository.js';
+ import { createCouponRepository } from './couponRepository.js';
+ import { createCustomerRepository } from './customerRepository.js';
++import { createIdempotencyRepository } from './idempotencyRepository.js';
+ import { createOrderRepository } from './orderRepository.js';
+ import { createLoyaltyRepository } from './loyaltyRepository.js';
+ import { createProductRepository } from './productRepository.js';
+@@ -14,6 +15,7 @@ export function createRepositories(store) {
+     categories: createCategoryRepository(store),
+     coupons: createCouponRepository(store),
+     customers: createCustomerRepository(store),
++    idempotency: createIdempotencyRepository(store),
+     orders: createOrderRepository(store),
+     loyalty: createLoyaltyRepository(store),
+     products: createProductRepository(store),
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 3808b20..bfd3c95 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -2,7 +2,7 @@ import { parsePagination } from '../util/pagination.js';
+ import { renderReceipt } from '../notifications/receipt.js';
+ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ 
+-export function registerOrderRoutes(router, { services, config }) {
++export function registerOrderRoutes(router, { services, config, idempotency }) {
+   router.get('/orders', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+     const filters = { customerId: query.customerId, status: query.status };
+@@ -13,10 +13,16 @@ export function registerOrderRoutes(router, { services, config }) {
+     body: services.orders.get(params.id),
+   }));
+ 
+-  router.post('/orders', { roles: STOREFRONT }, ({ body }) => ({
++  // Retries from the storefront carry an Idempotency-Key so that a timed-out
++  // checkout never places the order twice.
++  router.post(
++    '/orders',
++    { roles: STOREFRONT },
++    idempotency.wrap(({ body }) => ({
+     status: 201,
+     body: services.orders.create(body),
+-  }));
++    })),
++  );
+ 
+   router.get('/orders/:id/receipt', { roles: STOREFRONT }, ({ params }) => ({
+     text: renderReceipt(services.orders.get(params.id), { timeZone: config.storeTimeZone }),

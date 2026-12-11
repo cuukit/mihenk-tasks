@@ -1,0 +1,58 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-02 wrong-sort-in-browser
+diff --git a/web/src/components/TicketFilters.tsx b/web/src/components/TicketFilters.tsx
+index 030a7be..c734f48 100644
+--- a/web/src/components/TicketFilters.tsx
++++ b/web/src/components/TicketFilters.tsx
+@@ -5,6 +5,8 @@ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import { PRIORITIES, STATUSES, type Priority, type Status } from '../../../shared/types.ts';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ 
++export const PRIORITY_SORT = 'priority';
++
+ const SORT_LABELS: Record<SortKey, string> = {
+   newest: 'Newest first',
+   oldest: 'Oldest first',
+@@ -89,6 +91,7 @@ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+               {SORT_LABELS[key]}
+             </option>
+           ))}
++          <option value={PRIORITY_SORT}>Priority, most urgent first</option>
+         </select>
+       </label>
+     </form>
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..bc076e7 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -4,7 +4,14 @@ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { Pagination } from '../components/Pagination.tsx';
+-import { TicketFilters } from '../components/TicketFilters.tsx';
++import { PRIORITY_SORT, TicketFilters } from '../components/TicketFilters.tsx';
++import type { Priority, TicketSummary } from '../../../shared/types.ts';
++
++const RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
++
++function byPriority(items: TicketSummary[]): TicketSummary[] {
++  return [...items].sort((a, b) => RANK[a.priority] - RANK[b.priority] || a.createdAt.localeCompare(b.createdAt));
++}
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
+ import { Link } from '../router.tsx';
+@@ -12,7 +19,14 @@ import { Link } from '../router.tsx';
+ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+-  const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  const local = (query.sort as string) === PRIORITY_SORT;
++  const tickets = useAsync(
++    () =>
++      api
++        .listTickets(local ? { ...query, sort: 'oldest' } : query)
++        .then((page) => (local ? { ...page, items: byPriority(page.items) } : page)),
++    JSON.stringify(query),
++  );
+ 
+   return (
+     <section className="ticket-list">

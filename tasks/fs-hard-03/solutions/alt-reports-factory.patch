@@ -1,0 +1,407 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-hard-03 alt-reports-factory
+diff --git a/server/src/app.ts b/server/src/app.ts
+index ac42f20..e1e2c07 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -15,6 +15,7 @@ import { registerDashboardRoutes } from './routes/dashboard.ts';
+ import { registerDirectoryRoutes } from './routes/directory.ts';
+ import { registerExportRoutes } from './routes/export.ts';
+ import { registerPortalRoutes } from './routes/portal.ts';
++import { createReports } from './reports/index.ts';
+ import { registerReportRoutes } from './routes/reports.ts';
+ import { registerTicketRoutes } from './routes/tickets.ts';
+ import { registerTimeRoutes } from './routes/time.ts';
+@@ -38,7 +39,7 @@ export function createApp(options: AppOptions = {}): RequestListener {
+ 
+   const bus = createEventBus();
+   recordActivity(bus, repos);
+-  notifyRequesters(bus, repos);
++  notifyRequesters(bus, repos, clock);
+   const services = createServices(repos, clock, bus);
+   const portal = createPortalService(repos, clock, bus);
+ 
+@@ -46,13 +47,13 @@ export function createApp(options: AppOptions = {}): RequestListener {
+   registerDirectoryRoutes(router, repos);
+   registerUserRoutes(router, services);
+   // Before the ticket routes, which would read "export.csv" as a ticket id.
+-  registerExportRoutes(router, repos);
++  registerExportRoutes(router, repos, clock);
+   registerTicketRoutes(router, services, repos);
+   registerCommentRoutes(router, services);
+   registerTimeRoutes(router, services);
+   registerDashboardRoutes(router, services, repos);
+   registerPortalRoutes(router, portal);
+-  registerReportRoutes(router, repos.db);
++  registerReportRoutes(router, createReports(repos.db, clock));
+ 
+   return (req: IncomingMessage, res: ServerResponse) => {
+     handle(req, res).catch((error: unknown) => sendError(res, error, logger));
+diff --git a/server/src/notifications/notifier.ts b/server/src/notifications/notifier.ts
+index 0877a2b..bba3727 100644
+--- a/server/src/notifications/notifier.ts
++++ b/server/src/notifications/notifier.ts
+@@ -1,4 +1,5 @@
+ import type { Comment, Ticket } from '../../../shared/types.ts';
++import type { Clock } from '../clock.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import { subjectFor } from './subjects.ts';
+@@ -7,7 +8,7 @@ import { subjectFor } from './subjects.ts';
+  * Tells requesters what happens to their tickets. Emails go to the outbox; the mailer
+  * (not part of this repository) sends whatever is queued there.
+  */
+-export function notifyRequesters(bus: EventBus, repos: Pick<Repositories, 'outbox' | 'comments' | 'users'>): void {
++export function notifyRequesters(bus: EventBus, repos: Pick<Repositories, 'outbox' | 'comments' | 'users'>, clock: Clock): void {
+   function authorName(comment: Comment): string {
+     return repos.users.findById(comment.authorId)?.name ?? 'The IT desk';
+   }
+@@ -18,7 +19,7 @@ export function notifyRequesters(bus: EventBus, repos: Pick<Repositories, 'outbo
+       to: ticket.requester,
+       subject: subjectFor(kind, ticket),
+       body,
+-      queuedAt: new Date().toISOString(),
++      queuedAt: clock.now().toISOString(),
+     });
+   }
+ 
+diff --git a/server/src/reports/index.ts b/server/src/reports/index.ts
+new file mode 100644
+index 0000000..36a9cce
+--- /dev/null
++++ b/server/src/reports/index.ts
+@@ -0,0 +1,20 @@
++import type { Clock } from '../clock.ts';
++import type { MemoryDb } from '../repositories/memory/db.ts';
++import { buildBillingReport } from './billingReport.ts';
++import { readMonth } from './month.ts';
++import { buildSlaReport } from './slaReport.ts';
++import { buildWorkloadReport } from './workloadReport.ts';
++
++/** The reports of one desk, on that desk's clock. */
++export function createReports(db: MemoryDb, clock: Clock) {
++  return {
++    sla: (query: URLSearchParams) => buildSlaReport(db, readMonth(query, clock.now())),
++    billing: (query: URLSearchParams) => buildBillingReport(db, readMonth(query, clock.now())),
++    workload: (query: URLSearchParams) => {
++      const now = clock.now();
++      return buildWorkloadReport(db, readMonth(query, now), now);
++    },
++  };
++}
++
++export type Reports = ReturnType<typeof createReports>;
+diff --git a/server/src/reports/month.ts b/server/src/reports/month.ts
+index d1f1b61..d0128cf 100644
+--- a/server/src/reports/month.ts
++++ b/server/src/reports/month.ts
+@@ -3,15 +3,14 @@ import { ValidationError } from '../errors.ts';
+ 
+ // Report months are calendar months in UTC, like every time the desk shows.
+ 
+-export function currentMonth(): string {
+-  var now = new Date();
++export function currentMonth(now: Date): string {
+   return now.toISOString().slice(0, 7);
+ }
+ 
+-/** The month a report was asked for, or this month. */
+-export function readMonth(query: URLSearchParams): string {
++/** The month a report was asked for, or the month it is now on the desk's clock. */
++export function readMonth(query: URLSearchParams, now: Date): string {
+   var month = query.get('month');
+-  if (month === null || month === '') return currentMonth();
++  if (month === null || month === '') return currentMonth(now);
+   if (!MONTH_PATTERN.test(month)) throw new ValidationError({ month: 'Month must look like 2026-03.' });
+   return month;
+ }
+diff --git a/server/src/reports/workloadReport.ts b/server/src/reports/workloadReport.ts
+index da9137e..72fc91b 100644
+--- a/server/src/reports/workloadReport.ts
++++ b/server/src/reports/workloadReport.ts
+@@ -5,8 +5,7 @@ import { isDone } from '../../../shared/status.ts';
+ import type { MemoryDb } from '../repositories/memory/db.ts';
+ import { inMonth } from './month.ts';
+ 
+-export function buildWorkloadReport(db: MemoryDb, month: string): WorkloadReport {
+-  var now = new Date();
++export function buildWorkloadReport(db: MemoryDb, month: string, now: Date): WorkloadReport {
+   var rows: WorkloadRow[] = [];
+   db.users.forEach(function (user) {
+     if (!user.active) return;
+diff --git a/server/src/routes/export.ts b/server/src/routes/export.ts
+index a796367..7945070 100644
+--- a/server/src/routes/export.ts
++++ b/server/src/routes/export.ts
+@@ -5,6 +5,7 @@ import { SLA_STATE_LABELS, slaState } from '../../../shared/sla.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import type { TicketSummary } from '../../../shared/types.ts';
+ import { ValidationError } from '../errors.ts';
++import type { Clock } from '../clock.ts';
+ import type { Router } from '../http/router.ts';
+ import { toCsv } from '../lib/csv.ts';
+ import type { Repositories } from '../repositories/types.ts';
+@@ -38,14 +39,14 @@ const HEADER = [
+ ];
+ 
+ /** Every ticket that matches the list's filters, in the list's order, without paging. */
+-export function registerExportRoutes(router: Router, repos: Repositories): void {
++export function registerExportRoutes(router: Router, repos: Repositories, clock: Clock): void {
+   router.get('/api/tickets/export.csv', ({ query }) => {
+     const parsed = parseTicketQuery(query);
+     if (!parsed.ok) throw new ValidationError(parsed.errors);
+     const { page: _page, pageSize: _pageSize, sort, ...filter } = parsed.value;
+     const tickets = repos.tickets.search(filter, 'newest').sort(EXPORT_ORDER[sort]);
+ 
+-    const now = new Date();
++    const now = clock.now();
+     const rows: Array<Array<string | number>> = [HEADER];
+     for (const ticket of tickets) {
+       const minutes = repos.time.listByTicket(ticket.id).reduce((sum, entry) => sum + entry.minutes, 0);
+@@ -66,7 +67,7 @@ export function registerExportRoutes(router: Router, repos: Repositories): void
+       ]);
+     }
+ 
+-    const day = FILE_DAY.format();
++    const day = FILE_DAY.format(now);
+     return {
+       text: toCsv(rows),
+       headers: {
+diff --git a/server/src/routes/reports.ts b/server/src/routes/reports.ts
+index c887276..932da08 100644
+--- a/server/src/routes/reports.ts
++++ b/server/src/routes/reports.ts
+@@ -1,13 +1,8 @@
+ import type { Router } from '../http/router.ts';
+-import type { MemoryDb } from '../repositories/memory/db.ts';
+-import { buildBillingReport } from '../reports/billingReport.ts';
+-import { readMonth } from '../reports/month.ts';
+-import { buildSlaReport } from '../reports/slaReport.ts';
+-import { buildWorkloadReport } from '../reports/workloadReport.ts';
++import type { Reports } from '../reports/index.ts';
+ 
+-// Reports read the tables directly: they predate the repositories and nobody has moved them yet.
+-export function registerReportRoutes(router: Router, db: MemoryDb): void {
+-  router.get('/api/reports/sla', ({ query }) => ({ body: buildSlaReport(db, readMonth(query)) }));
+-  router.get('/api/reports/billing', ({ query }) => ({ body: buildBillingReport(db, readMonth(query)) }));
+-  router.get('/api/reports/workload', ({ query }) => ({ body: buildWorkloadReport(db, readMonth(query)) }));
++export function registerReportRoutes(router: Router, reports: Reports): void {
++  router.get('/api/reports/sla', ({ query }) => ({ body: reports.sla(query) }));
++  router.get('/api/reports/billing', ({ query }) => ({ body: reports.billing(query) }));
++  router.get('/api/reports/workload', ({ query }) => ({ body: reports.workload(query) }));
+ }
+diff --git a/server/src/services/summaryService.ts b/server/src/services/summaryService.ts
+index 0fb91bb..f1a7fef 100644
+--- a/server/src/services/summaryService.ts
++++ b/server/src/services/summaryService.ts
+@@ -37,8 +37,9 @@ export function createSummaryService(repos: Repositories, clock: Clock, bus: Eve
+ 
+   return {
+     get() {
+-      if (cached && Date.now() - cached.computedAt < CACHE_MS) return cached.summary;
+-      cached = { summary: compute(), computedAt: Date.now() };
++      const now = clock.now().getTime();
++      if (cached && now - cached.computedAt < CACHE_MS) return cached.summary;
++      cached = { summary: compute(), computedAt: now };
+       return cached.summary;
+     },
+   };
+diff --git a/server/src/services/timeService.ts b/server/src/services/timeService.ts
+index aa518ea..23069e7 100644
+--- a/server/src/services/timeService.ts
++++ b/server/src/services/timeService.ts
+@@ -11,10 +11,6 @@ export interface TimeService {
+   remove(ticketId: number, entryId: number, userId: string | null): void;
+ }
+ 
+-function today(): string {
+-  return new Date().toISOString().slice(0, 10);
+-}
+-
+ export function createTimeService(repos: Repositories, clock: Clock, bus: EventBus): TimeService {
+   function requireTicket(ticketId: number) {
+     const ticket = repos.tickets.findById(ticketId);
+@@ -43,7 +39,7 @@ export function createTimeService(repos: Repositories, clock: Clock, bus: EventB
+         ticketId,
+         userId: author,
+         minutes: result.value.minutes,
+-        date: result.value.date ?? today(),
++        date: result.value.date ?? clock.now().toISOString().slice(0, 10),
+         note: result.value.note ?? '',
+         createdAt: clock.now().toISOString(),
+       });
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 1d2cdf0..aac428b 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -1,7 +1,7 @@
+ import { ApiProvider } from './api/ApiContext.tsx';
+ import type { ApiClient } from './api/client.ts';
+ import { Layout } from './components/Layout.tsx';
+-import { ClockProvider, type Now } from './hooks/useClock.tsx';
++import { ClockProvider, useClockFunction, type Now } from './hooks/useClock.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
+@@ -28,10 +28,11 @@ function ticketId(params: Record<string, string> | null): number | null {
+ 
+ function Routes() {
+   const { path } = useRouter();
++  const clock = useClockFunction();
+   if (matchPath('/', path) || matchPath('/tickets', path)) return <TicketListPage />;
+   if (matchPath('/tickets/new', path)) return <NewTicketPage />;
+   if (matchPath('/dashboard', path)) return <DashboardPage />;
+-  if (matchPath('/reports', path)) return <ReportsPage />;
++  if (matchPath('/reports', path)) return <ReportsPage clock={clock} />;
+   if (matchPath('/team', path)) return <TeamPage />;
+   if (matchPath('/outbox', path)) return <OutboxPage />;
+   const edit = ticketId(matchPath('/tickets/:id/edit', path));
+diff --git a/web/src/components/ActivityList.tsx b/web/src/components/ActivityList.tsx
+index 01cab91..d359027 100644
+--- a/web/src/components/ActivityList.tsx
++++ b/web/src/components/ActivityList.tsx
+@@ -1,12 +1,14 @@
+ import type { ActivityEvent } from '../../../shared/types.ts';
++import { useClockFunction } from '../hooks/useClock.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ import { actorName, describeActivity } from '../lib/activity.ts';
+ import { formatAgo, formatDateTime } from '../lib/format.ts';
+ 
+ export function ActivityList({ events }: { events: ActivityEvent[] }) {
+   const { byId } = useUsers();
++  const clock = useClockFunction();
+   if (events.length === 0) return <p className="empty">No history yet.</p>;
+-  const now = new Date();
++  const now = clock();
+   return (
+     <ol className="activity" aria-label="History">
+       {events.map((event) => (
+diff --git a/web/src/components/TimeLog.tsx b/web/src/components/TimeLog.tsx
+index daca82e..bcec7f7 100644
+--- a/web/src/components/TimeLog.tsx
++++ b/web/src/components/TimeLog.tsx
+@@ -5,6 +5,7 @@ import { useApi } from '../api/ApiContext.tsx';
+ import { ApiError } from '../api/client.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDay, formatDuration } from '../lib/format.ts';
++import { useClockFunction } from '../hooks/useClock.tsx';
+ import { billableOf, todayIso } from '../lib/time.ts';
+ import { ErrorMessage } from './ErrorMessage.tsx';
+ import { FormField } from './FormField.tsx';
+@@ -36,7 +37,8 @@ interface TimeLogProps {
+ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+   const api = useApi();
+   const [duration, setDuration] = useState('');
+-  const [date, setDate] = useState(todayIso);
++  const clock = useClockFunction();
++  const [date, setDate] = useState(() => todayIso(clock));
+   const [note, setNote] = useState('');
+   const [errors, setErrors] = useState<FieldErrors>({});
+   const [failure, setFailure] = useState<unknown>();
+diff --git a/web/src/hooks/useClock.tsx b/web/src/hooks/useClock.tsx
+index aedee6b..a860b7a 100644
+--- a/web/src/hooks/useClock.tsx
++++ b/web/src/hooks/useClock.tsx
+@@ -6,6 +6,10 @@ const ClockContext = createContext<Now>(() => new Date());
+ 
+ export const ClockProvider = ClockContext.Provider;
+ 
++export function useClockFunction(): Now {
++  return useContext(ClockContext);
++}
++
+ /** The current time, from the clock the app was given (tests pass the server's). */
+ export function useNow(): Date {
+   return useContext(ClockContext)();
+diff --git a/web/src/lib/time.ts b/web/src/lib/time.ts
+index 741f460..42ee868 100644
+--- a/web/src/lib/time.ts
++++ b/web/src/lib/time.ts
+@@ -1,11 +1,8 @@
+ import { BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
+ 
+-// en-CA writes days as YYYY-MM-DD, the format of a date input.
+-const ISO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' });
+-
+-/** Today as YYYY-MM-DD, the default day for new time entries. */
+-export function todayIso(): string {
+-  return ISO_DAY.format();
++/** Today as YYYY-MM-DD on the given clock, the default day for new time entries. */
++export function todayIso(now: () => Date): string {
++  return now().toISOString().slice(0, 10);
+ }
+ 
+ /** What the logged time is billed as. */
+diff --git a/web/src/pages/DashboardPage.tsx b/web/src/pages/DashboardPage.tsx
+index b1bf300..e8e1e82 100644
+--- a/web/src/pages/DashboardPage.tsx
++++ b/web/src/pages/DashboardPage.tsx
+@@ -1,8 +1,10 @@
++import { useEffect, useState } from 'react';
+ import type { Summary } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { useClockFunction } from '../hooks/useClock.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+ 
+ const TILES: Array<[keyof Summary, string]> = [
+@@ -15,7 +17,12 @@ const TILES: Array<[keyof Summary, string]> = [
+ 
+ export function DashboardPage() {
+   const api = useApi();
++  const clock = useClockFunction();
+   const summary = useAsync(() => api.getSummary(), 'summary');
++  const [fetchedAt, setFetchedAt] = useState<Date>();
++  useEffect(() => {
++    if (summary.data) setFetchedAt(clock());
++  }, [summary.data, clock]);
+ 
+   return (
+     <section>
+@@ -36,7 +43,7 @@ export function DashboardPage() {
+               </li>
+             ))}
+           </ul>
+-          <p className="as-of">Updated {formatDateTime(new Date().toISOString())}</p>
++          {fetchedAt && <p className="as-of">Updated {formatDateTime(fetchedAt.toISOString())}</p>}
+         </>
+       )}
+     </section>
+diff --git a/web/src/pages/ReportsPage.tsx b/web/src/pages/ReportsPage.tsx
+index bed808d..259b515 100644
+--- a/web/src/pages/ReportsPage.tsx
++++ b/web/src/pages/ReportsPage.tsx
+@@ -11,10 +11,6 @@ import { Loading } from '../components/Loading.tsx';
+ import { formatDuration } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ 
+-function thisMonth(): string {
+-  return new Date().toISOString().slice(0, 7);
+-}
+-
+ interface State {
+   month: string;
+   loading: boolean;
+@@ -24,18 +20,18 @@ interface State {
+   workload?: WorkloadReport;
+ }
+ 
+-export class ReportsPage extends Component<object, State> {
++export class ReportsPage extends Component<{ clock: () => Date }, State> {
+   static contextType = ApiContext;
+   declare context: ContextType<typeof ApiContext>;
+ 
+-  state: State = { month: thisMonth(), loading: true };
++  state: State = { month: this.props.clock().toISOString().slice(0, 7), loading: true };
+   private request = 0;
+ 
+   componentDidMount() {
+     this.load();
+   }
+ 
+-  componentDidUpdate(_props: object, previous: State) {
++  componentDidUpdate(_props: { clock: () => Date }, previous: State) {
+     if (previous.month !== this.state.month) this.load();
+   }
+ 

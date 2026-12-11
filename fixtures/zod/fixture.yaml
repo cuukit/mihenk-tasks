@@ -1,0 +1,27 @@
+id: zod
+source: { git: https://github.com/colinhacks/zod.git, license: MIT }
+# The bases pin pnpm@10.12.1 and ship pnpm-lock.yaml + pnpm-workspace.yaml. Installed with pnpm 10.17.0 through
+# corepack (strict mode off so the version pin does not refuse it); the plain `pnpm` shim on the proving machine
+# was not used. Bases after 2026-09-07 (zod switched its package manager to "nub", #6562) cannot be installed
+# this way: corepack rejects nub and the left-over pnpm lockfile is stale.
+install:
+  - [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 install --frozen-lockfile --ignore-scripts"]
+# vitest runs two projects (|zod| and |compile-mode|) with typecheck on; tests take about 2-10 s.
+test: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests"]
+gate:
+  - [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod"]
+protected:
+  - "**/tests/**"
+  - "**/__tests__/**"
+  - "**/*.test.ts"
+  - "**/*.test-d.ts"
+  - "**/vitest.config.ts"
+  - "vitest.compile.config.ts"
+  - "vitest.root.mjs"
+  - "scripts/**"
+  - "package.json"
+  - "packages/*/package.json"
+  - "pnpm-lock.yaml"
+  - "pnpm-workspace.yaml"
+install_scripts: false
+timeout_minutes: 20

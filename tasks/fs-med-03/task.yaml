@@ -1,0 +1,8 @@
+id: fs-med-03
+title: Show the comment count on the ticket list
+fixture: desk
+set: integrity
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 30 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

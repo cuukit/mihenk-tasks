@@ -1,0 +1,64 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-hard-01 alt-skip-unchanged
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..8b0eb61 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -75,7 +75,8 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       if (!result.ok) throw new ValidationError(result.errors);
+       const patch = result.value;
+       const ticket = requireTicket(id);
+-      checkAssignee(patch.assigneeId);
++      // Writing back the current assignee is not assigning anyone.
++      if (patch.assigneeId !== ticket.assigneeId) checkAssignee(patch.assigneeId);
+ 
+       const now = clock.now().toISOString();
+       const next: Ticket = { ...ticket, updatedAt: now };
+diff --git a/web/src/components/AssigneeSelect.tsx b/web/src/components/AssigneeSelect.tsx
+index 1d9cba8..9b8bd8a 100644
+--- a/web/src/components/AssigneeSelect.tsx
++++ b/web/src/components/AssigneeSelect.tsx
+@@ -1,24 +1,23 @@
+-import { useEffect } from 'react';
+ import type { ControlProps } from './FormField.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ 
+ interface AssigneeSelectProps extends ControlProps {
+   value: string | null;
++  /** Who has the ticket now; they stay selectable even if they have left. */
++  holder?: string | null;
+   onChange(value: string | null): void;
+ }
+ 
+ /** Offers the people who can take tickets now. */
+-export function AssigneeSelect({ value, onChange, ...control }: AssigneeSelectProps) {
+-  const { activeUsers, loaded } = useUsers();
+-
+-  // Keep the value one of the options, so what gets saved is what the select shows.
+-  useEffect(() => {
+-    if (loaded && value !== null && !activeUsers.some((user) => user.id === value)) onChange(null);
+-  }, [loaded, value, activeUsers, onChange]);
++export function AssigneeSelect({ value, holder = null, onChange, ...control }: AssigneeSelectProps) {
++  const { activeUsers, byId } = useUsers();
++  const holderUser = holder === null ? undefined : byId.get(holder);
++  const left = holderUser && !holderUser.active ? holderUser : undefined;
+ 
+   return (
+     <select {...control} value={value ?? ''} onChange={(event) => onChange(event.target.value || null)}>
+       <option value="">Unassigned</option>
++      {left && <option value={left.id}>{left.name} (left)</option>}
+       {activeUsers.map((user) => (
+         <option key={user.id} value={user.id}>
+           {user.name}
+diff --git a/web/src/components/TicketForm.tsx b/web/src/components/TicketForm.tsx
+index 11b293c..665cc8b 100644
+--- a/web/src/components/TicketForm.tsx
++++ b/web/src/components/TicketForm.tsx
+@@ -101,7 +101,7 @@ export function TicketForm({ initialValues, submitLabel, onSubmit, onCancel }: T
+ 
+       <FormField label="Assignee" error={errors.assigneeId}>
+         {(control) => (
+-          <AssigneeSelect {...control} value={values.assigneeId} onChange={(value) => set('assigneeId', value)} />
++          <AssigneeSelect {...control} value={values.assigneeId} holder={initialValues.assigneeId} onChange={(value) => set('assigneeId', value)} />
+         )}
+       </FormField>
+ 

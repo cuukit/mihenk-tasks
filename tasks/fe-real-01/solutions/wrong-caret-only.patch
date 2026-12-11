@@ -1,0 +1,43 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/@mantine/core/src/components/PhoneInput/PhoneInput.tsx b/packages/@mantine/core/src/components/PhoneInput/PhoneInput.tsx
+index 276078a..115fab2 100644
+--- a/packages/@mantine/core/src/components/PhoneInput/PhoneInput.tsx
++++ b/packages/@mantine/core/src/components/PhoneInput/PhoneInput.tsx
+@@ -570,7 +570,8 @@ export const PhoneInput = factory<PhoneInputFactory>((_props) => {
+             inputNumber,
+             Math.min(cursorPos, inputNumber.length),
+             newDisplayRaw,
+-            toDisplayValue(formattedNumber, country)
++            toDisplayValue(formattedNumber, country),
++            (event.nativeEvent as InputEvent).inputType?.startsWith('delete')
+           );
+ 
+     emitChange(newValue, { formattedValue: newFormatted, country });
+diff --git a/packages/@mantine/core/src/components/PhoneInput/compute-cursor-position/compute-cursor-position.ts b/packages/@mantine/core/src/components/PhoneInput/compute-cursor-position/compute-cursor-position.ts
+index 90e7168..b004069 100644
+--- a/packages/@mantine/core/src/components/PhoneInput/compute-cursor-position/compute-cursor-position.ts
++++ b/packages/@mantine/core/src/components/PhoneInput/compute-cursor-position/compute-cursor-position.ts
+@@ -2,17 +2,21 @@ export function computeCursorPosition(
+   inputValue: string,
+   cursorPos: number,
+   newRaw: string,
+-  newFormatted: string
++  newFormatted: string,
++  isDeletion = false
+ ): number {
+   const newRawDigits = newRaw.replace(/\D/g, '');
+   const inputDigits = inputValue.replace(/\D/g, '');
+   const isFullReplace = inputDigits.length <= newRawDigits.length - inputDigits.length + 1;
+ 
+-  if (isFullReplace || cursorPos >= inputValue.length) {
++  if (!isDeletion && (isFullReplace || cursorPos >= inputValue.length)) {
+     return newFormatted.length;
+   }
+ 
+   const digitsBeforeCursor = inputValue.slice(0, cursorPos).replace(/\D/g, '').length;
++  if (digitsBeforeCursor === 0) {
++    return Math.min(cursorPos, Math.max(newFormatted.search(/\d/), 0));
++  }
+   let result = 0;
+   let digitsSeen = 0;
+ 

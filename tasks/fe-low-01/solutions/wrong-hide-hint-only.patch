@@ -1,0 +1,14 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index be98156..98f208a 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -27,7 +27,7 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+           </tr>
+         </tbody>
+       </table>
+-      {showShippingHint && totals.shipping > 0 && (
++      {showShippingHint && totals.shipping > 0 && totals.freeShippingRemaining > 0 && (
+         <p className="cart-summary__hint">Add {formatMoney(totals.freeShippingRemaining)} more to get free shipping.</p>
+       )}
+     </section>

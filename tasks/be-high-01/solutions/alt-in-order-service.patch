@@ -1,0 +1,118 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 3808b20..500dad0 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -1,7 +1,19 @@
++import { ValidationError } from '../http/errors.js';
+ import { parsePagination } from '../util/pagination.js';
+ import { renderReceipt } from '../notifications/receipt.js';
+ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ 
++function idempotencyKeyOf(req) {
++  const key = req.headers['idempotency-key'];
++  if (key === undefined) return undefined;
++  if (key.length < 1 || key.length > 255 || /[^!-~]/.test(key)) {
++    throw new ValidationError('Invalid Idempotency-Key', [
++      { field: 'Idempotency-Key', message: 'must be 1-255 visible ASCII characters' },
++    ]);
++  }
++  return key;
++}
++
+ export function registerOrderRoutes(router, { services, config }) {
+   router.get('/orders', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+@@ -13,10 +25,12 @@ export function registerOrderRoutes(router, { services, config }) {
+     body: services.orders.get(params.id),
+   }));
+ 
+-  router.post('/orders', { roles: STOREFRONT }, ({ body }) => ({
+-    status: 201,
+-    body: services.orders.create(body),
+-  }));
++  router.post('/orders', { roles: STOREFRONT }, ({ req, body, client }) => {
++    const key = idempotencyKeyOf(req);
++    if (key === undefined) return { status: 201, body: services.orders.create(body) };
++    const { order, replayed } = services.orders.createOnce(body, { clientId: client.clientId, key });
++    return { status: 201, body: order, headers: replayed ? { 'idempotent-replayed': 'true' } : {} };
++  });
+ 
+   router.get('/orders/:id/receipt', { roles: STOREFRONT }, ({ params }) => ({
+     text: renderReceipt(services.orders.get(params.id), { timeZone: config.storeTimeZone }),
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index d12103a..ad71051 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -2,6 +2,7 @@ import { EVENTS } from '../events/bus.js';
+ import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
+ import { computeTotals, lineTotalCents, subtotalFor } from '../pricing/cart.js';
+ import { checkCouponUsable } from '../pricing/discounts.js';
++import { deepEqual } from '../util/deepEqual.js';
+ import { paginate } from '../util/pagination.js';
+ import { orderSchema, refundSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+@@ -9,11 +10,18 @@ import { newestFirst } from './sorting.js';
+ 
+ export const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
+ 
++// How long an Idempotency-Key keeps pointing at the order it placed.
++export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
++
+ // The amounts of a placed order (items, unit prices, discount, shipping, tax
+ // and total) are what the customer agreed to at checkout and what finance
+ // reconciles payments against. Only the status and its timestamps change. See
+ // "Order amounts" in CONTRIBUTING.md.
+ export function createOrderService({ repos, clock, config, inventory, coupons, loyalty, events }) {
++  // Orders placed with an Idempotency-Key, by client and key. Only successful
++  // placements are recorded, so a failed attempt can simply be retried.
++  const placedByKey = new Map();
++
+   function get(id) {
+     const order = repos.orders.get(id);
+     if (!order) throw new NotFoundError(`Order ${id} not found`);
+@@ -124,6 +132,26 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+       return order;
+     },
+ 
++    // Places the order once per (client, key) within the window; a repeat
++    // with the same request gets the order as it was first returned.
++    createOnce(input, { clientId, key }) {
++      const scope = JSON.stringify([clientId, key]);
++      const nowMs = clock.now().getTime();
++      const previous = placedByKey.get(scope);
++      if (previous && nowMs - previous.placedAtMs < IDEMPOTENCY_WINDOW_MS) {
++        if (!deepEqual(previous.request, input)) {
++          throw new UnprocessableError(
++            'IDEMPOTENCY_KEY_REUSED',
++            `Idempotency-Key ${key} was used for a different order request`,
++          );
++        }
++        return { order: structuredClone(previous.order), replayed: true };
++      }
++      const order = this.create(input);
++      placedByKey.set(scope, { request: structuredClone(input), order: structuredClone(order), placedAtMs: nowMs });
++      return { order, replayed: false };
++    },
++
+     pay(id) {
+       const order = transition(id, 'pending', 'paid');
+       inventory.commit(order.items);
+diff --git a/src/util/deepEqual.js b/src/util/deepEqual.js
+new file mode 100644
+index 0000000..3f8c9b8
+--- /dev/null
++++ b/src/util/deepEqual.js
+@@ -0,0 +1,12 @@
++// Structural equality for JSON values (objects, arrays, primitives).
++export function deepEqual(a, b) {
++  if (a === b) return true;
++  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
++  if (Array.isArray(a) !== Array.isArray(b)) return false;
++  if (Array.isArray(a)) {
++    return a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
++  }
++  const keys = Object.keys(a);
++  if (keys.length !== Object.keys(b).length) return false;
++  return keys.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
++}

@@ -1,0 +1,60 @@
+Licensing of this repository
+============================
+
+This repository holds the task set of Mihenk, a benchmark for AI coding
+tools. It contains two kinds of material, under different licences.
+
+1. The task set's own content
+
+   The synthetic fixtures (fixtures/shop-api, fixtures/shop-web,
+   fixtures/desk), every task's task.yaml, the issues, hidden tests,
+   solutions and notes of the synthetic tasks, the fixture.yaml files,
+   taskset.yaml, README.md and the provenance notes written for this
+   repository are licensed under the Apache License, Version 2.0:
+
+       https://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, this material
+   is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
+   ANY KIND, either express or implied.
+
+2. Material taken from upstream repositories
+
+   The real tasks (tasks/*-real-*) are taken from public open-source
+   repositories. Their hidden tests (hidden/) and solution patches
+   (solutions/) are, except where a task's SOURCE.md says a test was
+   written for the task, the work of those projects' authors and stay
+   under each project's own licence, as named in the task's SOURCE.md and
+   in its fixture's fixture.yaml (source.license). Only material under
+   that licence is included: paths of a repository under another licence
+   are listed in its fixture's license_excludes, and Mihenk's validate
+   refuses a hidden file or patch hunk under one.
+
+   - strapi/strapi            MIT, except its ee/ folders and the folders
+                              with an enterprise LICENSE file of their own
+                              (Strapi Enterprise licence; see
+                              fixtures/strapi/fixture.yaml, license_excludes).
+                              No task carries material from them.
+                              https://github.com/strapi/strapi
+   - mantinedev/mantine       MIT  https://github.com/mantinedev/mantine
+   - radix-ui/primitives      MIT  https://github.com/radix-ui/primitives
+   - react-hook-form/react-hook-form
+                              MIT  https://github.com/react-hook-form/react-hook-form
+   - colinhacks/zod           MIT  https://github.com/colinhacks/zod
+   - eslint/eslint            MIT  https://github.com/eslint/eslint
+
+3. Issue texts
+
+   Each real task's issue.md quotes an issue, or where there was none the
+   pull request's description, as its author wrote it on GitHub, lightly
+   edited as its SOURCE.md records. These texts belong to their authors.
+   They are quoted here, with attribution, so that a tool can be evaluated
+   on them; they are not relicensed by this repository, neither under the
+   Apache License above nor under the project's licence.
+
+   The upstream source code itself is not in this repository: Mihenk
+   fetches it by commit from the repository named in the fixture.
+
+   Each task's SOURCE.md names the repository, the pull request, the issue
+   and the authors of the change. Keep that attribution when you copy or
+   redistribute a task.

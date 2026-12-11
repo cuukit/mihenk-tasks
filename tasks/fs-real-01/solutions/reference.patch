@@ -1,0 +1,86 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/core/content-manager/admin/src/components/Widgets.tsx b/packages/core/content-manager/admin/src/components/Widgets.tsx
+index d1d98444f3..d6bbcc04f8 100644
+--- a/packages/core/content-manager/admin/src/components/Widgets.tsx
++++ b/packages/core/content-manager/admin/src/components/Widgets.tsx
+@@ -57,6 +57,13 @@ const RecentDocumentsTable = ({
+   const { formatMessage } = useIntl();
+   const { trackUsage } = useTracking();
+   const navigate = useNavigate();
++  const emptyLabel = formatMessage({
++    id: 'content-manager.containers.empty-label',
++    defaultMessage: 'Untitled',
++  });
++  // An empty main field returns an empty title, shown as "Untitled" like the rest of the admin
++  const getDocumentTitle = (document: RecentDocument): string =>
++    document.title === '' ? emptyLabel : document.title;
+ 
+   const getEditViewLink = (document: RecentDocument): string => {
+     const isSingleType = document.kind === 'singleType';
+@@ -85,12 +92,12 @@ const RecentDocumentsTable = ({
+           >
+             <Td>
+               <CellTypography
+-                title={document.title}
++                title={getDocumentTitle(document)}
+                 variant="omega"
+                 textColor="neutral800"
+                 $maxWidth={dynamicMaxWidth}
+               >
+-                {document.title}
++                {getDocumentTitle(document)}
+               </CellTypography>
+             </Td>
+             <Td>
+diff --git a/packages/core/content-manager/server/src/homepage/services/homepage-query-utils.ts b/packages/core/content-manager/server/src/homepage/services/homepage-query-utils.ts
+index 6c815abae7..c90068a7a3 100644
+--- a/packages/core/content-manager/server/src/homepage/services/homepage-query-utils.ts
++++ b/packages/core/content-manager/server/src/homepage/services/homepage-query-utils.ts
+@@ -80,16 +80,26 @@ export const resolveTitleField = (
+ /**
+  * Formats the main field value as the recent document title.
+  * The main field can be any listable attribute (integer, boolean, date…), but the widgets render
+- * the title as text. An empty value falls back to the document id.
++ * the title as text. An empty value returns an empty string, which the widgets render as a
++ * translated "Untitled", like the rest of the content manager.
++ * A main field the user cannot read is replaced by the document id before this point
++ * (see `resolveReadableMainField` and `resolveTitleField`).
++ * Any other value has no text form and returns an empty string ("Untitled"). No main field reaches
++ * here as an object: the main field must be sortable, which excludes component, media, json and
++ * dynamic zone attributes, and the homepage query does not populate a to-one relation main field.
+  */
+-export const formatRecentDocumentTitle = (value: unknown, documentId: string): string => {
+-  if (value === null || value === undefined || value === '') {
+-    return documentId;
++export const formatRecentDocumentTitle = (value: unknown): string => {
++  if (typeof value === 'string') {
++    return value;
++  }
++
++  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
++    return String(value);
+   }
+ 
+   if (value instanceof Date) {
+     return value.toISOString();
+   }
+ 
+-  return String(value);
++  return '';
+ };
+diff --git a/packages/core/content-manager/server/src/homepage/services/homepage.ts b/packages/core/content-manager/server/src/homepage/services/homepage.ts
+index 7deed9ef0a..b9b2ba5b3f 100644
+--- a/packages/core/content-manager/server/src/homepage/services/homepage.ts
++++ b/packages/core/content-manager/server/src/homepage/services/homepage.ts
+@@ -169,10 +169,7 @@ const createHomepageService = ({ strapi }: { strapi: Core.Strapi }) => {
+       return {
+         documentId: document.documentId,
+         locale: document.locale ?? null,
+-        title: formatRecentDocumentTitle(
+-          document[meta.mainField ?? 'documentId'],
+-          document.documentId
+-        ),
++        title: formatRecentDocumentTitle(document[meta.mainField ?? 'documentId']),
+         contentTypeUid: meta.uid,
+         contentTypeDisplayName: meta.contentType.info.displayName,
+         kind: meta.contentType.kind,

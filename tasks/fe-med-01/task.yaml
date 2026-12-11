@@ -1,0 +1,8 @@
+id: fe-med-01
+title: Sort the admin products table by its column headers
+fixture: shop-web
+set: dev
+tags: { complexity: low, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

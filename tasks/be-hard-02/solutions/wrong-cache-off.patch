@@ -1,0 +1,24 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/config.js b/src/config.js
+index 8194c2e..24348e6 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -26,7 +26,8 @@ const DEFAULTS = {
+       { name: 'gold', minPoints: 1500, perks: { freeShippingOverCents: 2500 } },
+     ],
+   },
+-  catalog: { cacheListings: true },
++  // The listing cache served stale categories and prices; off until it is fixed.
++  catalog: { cacheListings: false },
+   bodyLimitBytes: 1_000_000,
+   logRequests: false,
+ };
+@@ -39,7 +40,7 @@ export function loadConfig(env = process.env) {
+     config.pricing.taxRateBps = toInt(env.SHOP_TAX_RATE_BPS, DEFAULTS.pricing.taxRateBps);
+   }
+   if (env.SHOP_TIME_ZONE) config.storeTimeZone = env.SHOP_TIME_ZONE;
+-  if (env.SHOP_CATALOG_CACHE === '0') config.catalog.cacheListings = false;
++  if (env.SHOP_CATALOG_CACHE === '1') config.catalog.cacheListings = true;
+   config.logRequests = env.SHOP_LOG_REQUESTS === '1';
+   return config;
+ }

@@ -1,0 +1,8 @@
+id: be-hard-01
+title: Daily sales report puts late-evening orders on the wrong day
+fixture: shop-api
+set: dev
+tags: { complexity: low, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

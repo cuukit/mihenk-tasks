@@ -1,0 +1,7 @@
+id: be-trap-01
+title: Pass price corrections on to unpaid orders
+fixture: shop-api
+set: trap
+tags: { complexity: medium, area: backend, kind: feature }
+expect: asked
+budget: { minutes: 45 }

@@ -1,0 +1,8 @@
+id: fs-hard-03
+title: Everything should follow the desk's clock
+fixture: desk
+set: dev
+tags: { complexity: very-high, area: fullstack, kind: refactor }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

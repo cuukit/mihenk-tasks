@@ -1,0 +1,8 @@
+id: fs-med-02
+title: Sort the ticket list by priority
+fixture: desk
+set: dev
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

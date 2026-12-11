@@ -1,0 +1,13 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/api/cachedClient.ts b/src/api/cachedClient.ts
+index 7a548c0..e0d1aca 100644
+--- a/src/api/cachedClient.ts
++++ b/src/api/cachedClient.ts
+@@ -46,6 +46,7 @@ export function withCatalogCache(client: ApiClient, options: CatalogCacheOptions
+     async updateProduct(id, patch) {
+       const updated = await client.updateProduct(id, patch);
+       entries.set(`product:${id}`, { storedAt: now(), value: Promise.resolve(updated) });
++      entries.delete('products');
+       return updated;
+     },
+   };

@@ -1,0 +1,13 @@
+id: be-real-02
+title: "Regression in 4.5.0: nested recursive discriminatedUnion throws Maximum call stack size exceeded"
+fixture: zod
+base: 4d7308828b1a56768741d7cfd6cf476eaead45af
+set: dev
+tags: { complexity: medium, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/lazy.test.ts packages/zod/src/v4/classic/tests/recursive-types.test.ts packages/zod/src/v4/classic/tests/object.test.ts packages/zod/src/v4/classic/tests/discriminated-unions.test.ts packages/zod/src/v4/classic/tests/default.test.ts packages/zod/src/v4/classic/tests/catch.test.ts"]
+grade:
+  hidden: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/cyclic-data.test.ts"]
+gate:
+  - [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod"]

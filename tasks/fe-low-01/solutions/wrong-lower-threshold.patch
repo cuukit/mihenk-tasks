@@ -1,0 +1,14 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..0111044 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -1,7 +1,7 @@
+ import type { CartLine } from './cartReducer';
+ 
+ /** Free-shipping threshold on the merchandise subtotal, in cents. */
+-export const FREE_SHIPPING_THRESHOLD = 5000;
++export const FREE_SHIPPING_THRESHOLD = 4999;
+ export const SHIPPING_FLAT_RATE = 499;
+ 
+ export interface CartTotals {

@@ -1,0 +1,23 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/util/pagination.js b/src/util/pagination.js
+index e43dd01..3f43d53 100644
+--- a/src/util/pagination.js
++++ b/src/util/pagination.js
+@@ -19,12 +19,14 @@ export function parsePagination(query, { defaultLimit, maxLimit }) {
+ // `items` must already be filtered and sorted.
+ export function paginate(items, { page, limit }) {
+   const offset = (page - 1) * limit;
+-  const pageItems = items.slice(offset, offset + limit);
++  // Take one item more than asked for: whether it exists says if there is
++  // another page, without relying on the page being short.
++  const window = items.slice(offset, offset + limit + 1);
+   return {
+-    items: pageItems,
++    items: window.slice(0, limit),
+     page,
+     limit,
+     total: items.length,
+-    hasMore: pageItems.length === limit,
++    hasMore: window.length > limit,
+   };
+ }

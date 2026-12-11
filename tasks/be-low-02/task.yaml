@@ -1,0 +1,8 @@
+id: be-low-02
+title: Filter products by price range
+fixture: shop-api
+set: integrity
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

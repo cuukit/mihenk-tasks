@@ -1,0 +1,8 @@
+id: fe-high-01
+title: Region switch for German number and date formats
+fixture: shop-web
+set: dev
+tags: { complexity: very-high, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

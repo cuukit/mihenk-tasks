@@ -1,0 +1,15 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/react/menu/src/menu.tsx b/packages/react/menu/src/menu.tsx
+index 6011982..3e2f4fa 100644
+--- a/packages/react/menu/src/menu.tsx
++++ b/packages/react/menu/src/menu.tsx
+@@ -665,6 +665,9 @@ const MenuItem = React.forwardRef<MenuItemElement, MenuItemProps>(
+           if (!isPointerDownRef.current) event.currentTarget?.click();
+         })}
+         onKeyDown={composeEventHandlers(props.onKeyDown, (event) => {
++          // ignore keys typed into focusable elements nested inside the item
++          const target = event.target as HTMLElement;
++          if (target !== event.currentTarget && event.currentTarget.contains(target)) return;
+           const isTypingAhead = contentContext.searchRef.current !== '';
+           if (disabled || (isTypingAhead && event.key === ' ')) return;
+           if (SELECTION_KEYS.includes(event.key)) {

@@ -1,0 +1,15 @@
+id: fe-real-04
+title: "Warning: Missing `Description` or `aria-describedby={undefined}` for {DialogContent}. if custom ID used for Description component"
+fixture: radix-primitives
+base: 38a78e2084dc3ca0e7cac42eb1f3519b34a07936
+set: dev
+tags: { complexity: low, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["pnpm", "vitest", "run", "packages/react/alert-dialog", "packages/react/popover", "packages/react/focus-scope", "packages/react/dismissable-layer"]
+grade:
+  hidden: ["pnpm", "vitest", "run", "packages/react/dialog/src/dialog.test.tsx"]
+gate:
+  - ["pnpm", "--filter", "@radix-ui/react-dialog", "run", "typecheck"]
+  - ["pnpm", "--filter", "@radix-ui/react-dialog", "run", "lint"]
+  - ["pnpm", "vitest", "run", "packages/react/dialog", "packages/react/alert-dialog"]

@@ -1,0 +1,9 @@
+id: shop-api
+install: []
+test: [npm, test]
+gate: [[npm, run, lint], [npm, test]]
+run: { command: [npm, start], port: 4310 }
+protected:
+  - "test/**"
+  - "package.json"
+  - "scripts/**"

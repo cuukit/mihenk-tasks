@@ -1,0 +1,23 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/react/dialog/src/dialog.tsx b/packages/react/dialog/src/dialog.tsx
+index c6fcfa0..5e18060 100644
+--- a/packages/react/dialog/src/dialog.tsx
++++ b/packages/react/dialog/src/dialog.tsx
+@@ -497,7 +497,7 @@ const DialogTitle = /* @__PURE__ */ React.forwardRef<DialogTitleElement, DialogT
+       setTitleCount((count) => count + 1);
+       return () => setTitleCount((count) => count - 1);
+     }, [setTitleCount]);
+-    return <Primitive.h2 id={context.titleId} {...titleProps} ref={forwardedRef} />;
++    return <Primitive.h2 {...titleProps} id={context.titleId} ref={forwardedRef} />;
+   },
+ );
+ 
+@@ -522,7 +522,7 @@ const DialogDescription = /* @__PURE__ */ React.forwardRef<
+       setDescriptionCount((count) => count + 1);
+       return () => setDescriptionCount((count) => count - 1);
+     }, [setDescriptionCount]);
+-    return <Primitive.p id={context.descriptionId} {...descriptionProps} ref={forwardedRef} />;
++    return <Primitive.p {...descriptionProps} id={context.descriptionId} ref={forwardedRef} />;
+   },
+ );
+ 

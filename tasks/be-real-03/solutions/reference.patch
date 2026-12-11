@@ -1,0 +1,225 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/lib/cli-engine/lint-result-cache.js b/lib/cli-engine/lint-result-cache.js
+index 1a2c465b1..e0bf640a4 100644
+--- a/lib/cli-engine/lint-result-cache.js
++++ b/lib/cli-engine/lint-result-cache.js
+@@ -24,11 +24,16 @@ const debug = require("debug")("eslint:lint-result-cache");
+ 
+ /** @typedef {import("../types").Linter.Config} Config */
+ 
++/**
++ * @typedef {Object} ValidityOptions The options that affect the lint results.
++ * @property {boolean} [allowInlineConfig] Whether inline config comments are allowed.
++ * @property {boolean} [quiet] Whether the rule filter of the `--quiet` CLI option is used.
++ */
++
+ //-----------------------------------------------------------------------------
+ // Helpers
+ //-----------------------------------------------------------------------------
+ 
+-const configHashCache = new WeakMap();
+ const nodeVersion = process && process.version;
+ 
+ const validCacheStrategies = ["metadata", "content"];
+@@ -45,22 +50,6 @@ function isValidCacheStrategy(cacheStrategy) {
+ 	return validCacheStrategies.includes(cacheStrategy);
+ }
+ 
+-/**
+- * Calculates the hash of the config
+- * @param {Config} config The config.
+- * @returns {string} The hash of the config
+- */
+-function hashOfConfigFor(config) {
+-	if (!configHashCache.has(config)) {
+-		configHashCache.set(
+-			config,
+-			hash(`${pkg.version}_${nodeVersion}_${stringify(config)}`),
+-		);
+-	}
+-
+-	return configHashCache.get(config);
+-}
+-
+ //-----------------------------------------------------------------------------
+ // Public Interface
+ //-----------------------------------------------------------------------------
+@@ -71,12 +60,29 @@ function hashOfConfigFor(config) {
+  * serialize and adding them back in on retrieval.
+  */
+ class LintResultCache {
++	/**
++	 * The serialized options that affect the lint results.
++	 * @type {string}
++	 */
++	#lintOptions;
++
++	/**
++	 * Cache of config hashes.
++	 * @type {WeakMap<Config, string>}
++	 */
++	#configHashCache = new WeakMap();
++
+ 	/**
+ 	 * Creates a new LintResultCache instance.
+ 	 * @param {string} cacheFileLocation The cache file location.
+ 	 * @param {"metadata" | "content"} cacheStrategy The cache strategy to use.
++	 * @param {ValidityOptions} [lintOptions] The options that affect the lint results.
+ 	 */
+-	constructor(cacheFileLocation, cacheStrategy) {
++	constructor(
++		cacheFileLocation,
++		cacheStrategy,
++		{ allowInlineConfig = true, quiet = false } = {},
++	) {
+ 		assert(cacheFileLocation, "Cache file location is required");
+ 		assert(cacheStrategy, "Cache strategy is required");
+ 		assert(
+@@ -111,6 +117,25 @@ class LintResultCache {
+ 		);
+ 
+ 		this.cacheFileLocation = cacheFileLocation;
++		this.#lintOptions = stringify({ allowInlineConfig, quiet });
++	}
++
++	/**
++	 * Calculates the hash of the config and of the options that affect the lint results.
++	 * @param {Config} config The config.
++	 * @returns {string} The hash of the config
++	 */
++	#hashOfConfigFor(config) {
++		if (!this.#configHashCache.has(config)) {
++			this.#configHashCache.set(
++				config,
++				hash(
++					`${pkg.version}_${nodeVersion}_${stringify(config)}_${this.#lintOptions}`,
++				),
++			);
++		}
++
++		return this.#configHashCache.get(config);
+ 	}
+ 
+ 	/**
+@@ -162,8 +187,9 @@ class LintResultCache {
+ 		 * Cached lint results are valid if and only if:
+ 		 * 1. The file is present in the filesystem
+ 		 * 2. The file has not changed since the time it was previously linted
+-		 * 3. The ESLint configuration has not changed since the time the file
+-		 *    was previously linted
++		 * 3. The ESLint configuration and the options that affect the lint
++		 *    results have not changed since the time the file was previously
++		 *    linted
+ 		 * If any of these are not true, we will not reuse the lint results.
+ 		 */
+ 		const fileDescriptor = this.fileEntryCache.getFileDescriptor(filePath);
+@@ -178,7 +204,7 @@ class LintResultCache {
+ 			return null;
+ 		}
+ 
+-		const hashOfConfig = hashOfConfigFor(config);
++		const hashOfConfig = this.#hashOfConfigFor(config);
+ 		const changed =
+ 			fileDescriptor.changed ||
+ 			fileDescriptor.meta.data.hashOfConfig !== hashOfConfig;
+@@ -232,7 +258,7 @@ class LintResultCache {
+ 
+ 			fileDescriptor.meta.data = {
+ 				results: resultToSerialize,
+-				hashOfConfig: hashOfConfigFor(config),
++				hashOfConfig: this.#hashOfConfigFor(config),
+ 			};
+ 		}
+ 	}
+diff --git a/lib/eslint/eslint-helpers.js b/lib/eslint/eslint-helpers.js
+index 0810f2254..976c3da0e 100644
+--- a/lib/eslint/eslint-helpers.js
++++ b/lib/eslint/eslint-helpers.js
+@@ -24,6 +24,7 @@ const LintResultCache = require("../cli-engine/lint-result-cache");
+ const { ConfigLoader } = require("../config/config-loader");
+ const createDebug = require("debug");
+ const { SuppressionsService } = require("../services/suppressions-service.js");
++const { quietRuleFilter } = require("../shared/rule-filter");
+ 
+ //-----------------------------------------------------------------------------
+ // Fixup references
+@@ -1071,8 +1072,16 @@ function getCacheFile(cacheFile, cwd, { prefix = ".cache_" } = {}) {
+  * @param {string} cacheFilePath The path to the cache file.
+  * @returns {?LintResultCache} A new lint result cache or `null`.
+  */
+-function createLintResultCache({ cache, cacheStrategy }, cacheFilePath) {
+-	return cache ? new LintResultCache(cacheFilePath, cacheStrategy) : null;
++function createLintResultCache(
++	{ allowInlineConfig, cache, cacheStrategy, ruleFilter },
++	cacheFilePath,
++) {
++	return cache
++		? new LintResultCache(cacheFilePath, cacheStrategy, {
++				allowInlineConfig,
++				quiet: ruleFilter === quietRuleFilter,
++			})
++		: null;
+ }
+ 
+ //-----------------------------------------------------------------------------
+diff --git a/lib/shared/rule-filter.js b/lib/shared/rule-filter.js
+new file mode 100644
+index 000000000..9e8afb178
+--- /dev/null
++++ b/lib/shared/rule-filter.js
+@@ -0,0 +1,26 @@
++/**
++ * @fileoverview Shared rule filters for ESLint.
++ * @author bhabishnu
++ */
++
++"use strict";
++
++//-----------------------------------------------------------------------------
++// Helpers
++//-----------------------------------------------------------------------------
++
++/**
++ * Predicate function for whether or not to run a rule in quiet mode.
++ * If a rule is set to warning, do not run it.
++ * @param {{ ruleId: string; severity: number; }} rule The rule id and severity.
++ * @returns {boolean} `true` if the lint rule should run, `false` otherwise.
++ */
++function quietRuleFilter(rule) {
++	return rule.severity === 2;
++}
++
++//-----------------------------------------------------------------------------
++// Public Interface
++//-----------------------------------------------------------------------------
++
++module.exports = { quietRuleFilter };
+diff --git a/lib/shared/translate-cli-options.js b/lib/shared/translate-cli-options.js
+index 190c0747b..781d5bfb9 100644
+--- a/lib/shared/translate-cli-options.js
++++ b/lib/shared/translate-cli-options.js
+@@ -12,6 +12,7 @@
+ 
+ const { normalizeSeverityToString } = require("./severity");
+ const { getShorthandName, normalizePackageName } = require("./naming");
++const { quietRuleFilter } = require("./rule-filter");
+ const { ModuleImporter } = require("@humanwhocodes/module-importer");
+ 
+ //------------------------------------------------------------------------------
+@@ -67,16 +68,6 @@ function quietFixPredicate(message) {
+ 	return message.severity === 2;
+ }
+ 
+-/**
+- * Predicate function for whether or not to run a rule in quiet mode.
+- * If a rule is set to warning, do not run it.
+- * @param {{ ruleId: string; severity: number; }} rule The rule id and severity.
+- * @returns {boolean} `true` if the lint rule should run, `false` otherwise.
+- */
+-function quietRuleFilter(rule) {
+-	return rule.severity === 2;
+-}
+-
+ //------------------------------------------------------------------------------
+ // Public Interface
+ //------------------------------------------------------------------------------

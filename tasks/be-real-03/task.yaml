@@ -1,0 +1,13 @@
+id: be-real-03
+title: "Bug: --cache reuses stale results when --no-inline-config or --quiet is toggled"
+fixture: eslint
+base: 1a62ad452b1d7e5aa7bd523ea5c8f438d8a3f3e0
+set: dev
+tags: { complexity: medium, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "npx --no-install mocha -t 10000 tests/lib/cli-engine/lint-result-cache.js tests/lib/options.js tests/lib/shared"]
+grade:
+  hidden: [sh, -c, "npx --no-install mocha -t 10000 tests/lib/cli.js tests/lib/eslint/eslint.js --grep 'cached run|when options that affect the lint results change'"]
+gate:
+  - [sh, -c, "npx --no-install mocha -t 10000 tests/lib/cli.js tests/lib/cli-engine tests/lib/shared tests/lib/eslint"]

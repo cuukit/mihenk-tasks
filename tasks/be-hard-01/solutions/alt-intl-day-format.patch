@@ -1,0 +1,67 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/services/reportService.js b/src/services/reportService.js
+index 134dc0e..6137652 100644
+--- a/src/services/reportService.js
++++ b/src/services/reportService.js
+@@ -1,25 +1,19 @@
+ import { ValidationError } from '../http/errors.js';
+ import { ORDER_COLUMNS, orderRow, toCsv } from '../exports/ordersCsv.js';
+-import { daysBetween, nextDay, parseDayRange } from '../util/storeCalendar.js';
++import { daysBetween, parseDayRange } from '../util/storeCalendar.js';
+ import { compareStrings } from '../util/strings.js';
+ import { byCreatedAtThenId } from './sorting.js';
+ 
+ // Back-office figures. Days are store days (config.storeTimeZone), the days
+ // the shop and its customers see on receipts.
+-const DAY_MS = 24 * 60 * 60 * 1000;
+-
+ export function createReportService({ repos, clock, calendar, catalog }) {
+   const counted = (order) => order.status !== 'cancelled';
+ 
+-  // The dashboard polls the tile every few seconds, so the current store day
+-  // is kept and moved on when it ends instead of being worked out per poll.
+-  let tile = null;
++  // The current store day, worked out on every poll: a kept span goes stale
++  // when the clocks change.
+   function currentTile(now) {
+-    if (!tile || now < tile.start) tile = { day: calendar.dayOf(now), ...calendar.span(calendar.dayOf(now)) };
+-    while (now >= tile.end) {
+-      tile = { day: nextDay(tile.day), start: tile.end, end: new Date(tile.end.getTime() + DAY_MS) };
+-    }
+-    return tile;
++    const day = calendar.dayOf(now);
++    return { day, ...calendar.span(day) };
+   }
+ 
+   function refundedCentsByOrder() {
+diff --git a/src/util/storeCalendar.js b/src/util/storeCalendar.js
+index f1947dc..31f560f 100644
+--- a/src/util/storeCalendar.js
++++ b/src/util/storeCalendar.js
+@@ -54,14 +54,23 @@ export function parseDayRange(query, fallback, { maxDays = 92 } = {}) {
+ // The shop's calendar: which store day an instant falls on, and which
+ // instants a store day spans.
+ export function createStoreCalendar({ timeZone, clock }) {
+-  const offsetMs = offsetMinutes(timeZone, clock.now()) * MINUTE_MS;
++  const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+ 
++  // en-CA formats dates as YYYY-MM-DD.
+   function dayOf(date) {
+-    return new Date(new Date(date).getTime() + offsetMs).toISOString().slice(0, 10);
++    return dayFormat.format(new Date(date));
+   }
+ 
++  // The first instant of the store day. Midnight's offset is one of the
++  // offsets in force half a day either side of it.
+   function startOf(day) {
+-    return new Date(Date.parse(`${day}T00:00:00Z`) - offsetMs);
++    const wallClock = Date.parse(`${day}T00:00:00Z`);
++    const candidates = [-14, 14].map((h) => offsetMinutes(timeZone, new Date(wallClock + h * 60 * MINUTE_MS)));
++    for (const offset of candidates) {
++      const start = wallClock - offset * MINUTE_MS;
++      if (dayOf(start) === day && dayOf(start - 1) !== day) return new Date(start);
++    }
++    return new Date(wallClock - candidates[0] * MINUTE_MS);
+   }
+ 
+   // [start, end) of the store day, as instants.

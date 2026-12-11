@@ -1,0 +1,8 @@
+id: be-hard-02
+title: Storefront keeps showing old categories and prices
+fixture: shop-api
+set: dev
+tags: { complexity: medium, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

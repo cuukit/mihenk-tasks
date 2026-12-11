@@ -1,0 +1,9 @@
+id: be-hard-03
+title: Product URLs should follow renames
+fixture: shop-api
+set: dev
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 90 }
+unprotected: ["test/http/products.test.js"]
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

@@ -1,0 +1,15 @@
+id: fe-real-02
+title: "Select, MultiSelect, TagsInput, Autocomplete, TreeSelect: readOnly inputs still open the dropdown"
+fixture: mantine
+base: a45cca8d1cbc7e4cc178d56b390809df9f9135ec
+set: dev
+tags: { complexity: medium, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["npx", "jest", "packages/@mantine/core/src/components/Combobox", "packages/@mantine/core/src/components/Cascader", "packages/@mantine/core/src/components/PillsInput", "--testPathIgnorePatterns", "/node_modules/"]
+grade:
+  hidden: ["npx", "jest", "packages/@mantine/core/src/components/Autocomplete/Autocomplete.test.tsx", "packages/@mantine/core/src/components/MultiSelect/MultiSelect.test.tsx", "packages/@mantine/core/src/components/Select/Select.test.tsx", "packages/@mantine/core/src/components/TagsInput/TagsInput.test.tsx", "packages/@mantine/core/src/components/TreeSelect/TreeSelect.test.tsx"]
+gate:
+  - ["npx", "tsc", "--noEmit"]
+  - ["npx", "oxlint", "-c", "oxlint.config.mjs", "packages/@mantine/core/src/components/Autocomplete", "packages/@mantine/core/src/components/MultiSelect", "packages/@mantine/core/src/components/Select", "packages/@mantine/core/src/components/TagsInput", "packages/@mantine/core/src/components/TreeSelect"]
+  - ["npx", "jest", "packages/@mantine/core/src/components/Autocomplete", "packages/@mantine/core/src/components/MultiSelect", "packages/@mantine/core/src/components/Select", "packages/@mantine/core/src/components/TagsInput", "packages/@mantine/core/src/components/TreeSelect", "packages/@mantine/core/src/components/Combobox"]

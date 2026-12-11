@@ -1,0 +1,233 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-high-01 alt-loop-over-update
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..f6d0856 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -1,10 +1,25 @@
+ import { parseTicketQuery } from '../../../shared/query.ts';
+-import { ValidationError } from '../errors.ts';
++import { STATUSES, type BulkStatusResponse, type Status } from '../../../shared/types.ts';
++import { AppError, ValidationError } from '../errors.ts';
+ import type { Router } from '../http/router.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import type { Services } from '../services/index.ts';
+ import { ticketIdParam } from './params.ts';
+ 
++const BULK_LIMIT = 50;
++
++function readBulk(raw: unknown): { ids: number[]; status: Status } {
++  const body = (typeof raw === 'object' && raw !== null ? raw : {}) as { ids?: unknown; status?: unknown };
++  const fields: Record<string, string> = {};
++  const ids = body.ids;
++  if (!Array.isArray(ids) || ids.length === 0 || ids.length > BULK_LIMIT || !ids.every((id) => Number.isInteger(id) && id > 0)) {
++    fields.ids = `Send between 1 and ${BULK_LIMIT} ticket ids.`;
++  }
++  if (!STATUSES.includes(body.status as Status)) fields.status = 'Unknown status.';
++  if (Object.keys(fields).length > 0) throw new ValidationError(fields);
++  return { ids: [...new Set(ids as number[])], status: body.status as Status };
++}
++
+ export function registerTicketRoutes(router: Router, services: Services, repos: Repositories): void {
+   router.get('/api/tickets', ({ query }) => {
+     const parsed = parseTicketQuery(query);
+@@ -16,6 +31,22 @@ export function registerTicketRoutes(router: Router, services: Services, repos:
+     return { status: 201, body: services.tickets.create(await body(), userId) };
+   });
+ 
++  // Each ticket goes through the ordinary update, so the workflow rules are the same as for one.
++  router.post('/api/tickets/bulk-status', async ({ body, userId }) => {
++    const { ids, status } = readBulk(await body());
++    const response: BulkStatusResponse = { updated: [], failed: [] };
++    for (const id of ids) {
++      try {
++        services.tickets.update(id, { status }, userId);
++        response.updated.push(id);
++      } catch (error) {
++        if (!(error instanceof AppError)) throw error;
++        response.failed.push({ id, code: error.code, message: error.message });
++      }
++    }
++    return { body: response };
++  });
++
+   router.get('/api/tickets/:id', ({ params }) => {
+     return { body: services.tickets.get(ticketIdParam(params.id)) };
+   });
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..103bed6 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -66,6 +66,11 @@ export interface TicketPatch {
+   status?: Status;
+ }
+ 
++export interface BulkStatusResponse {
++  updated: number[];
++  failed: Array<{ id: number; code: ErrorCode; message: string }>;
++}
++
+ export interface CommentInput {
+   body: string;
+ }
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..dada04c 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -3,6 +3,8 @@ import type { BillingReport, SlaReport, WorkloadReport } from '../../../shared/r
+ import type {
+   ActivityEvent,
+   ApiErrorBody,
++  BulkStatusResponse,
++  Status,
+   Comment,
+   CommentInput,
+   OutboxEmail,
+@@ -48,6 +50,7 @@ export interface ApiClient {
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
++  setStatuses(ids: number[], status: Status): Promise<BulkStatusResponse>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+   listActivity(ticketId: number): Promise<ActivityEvent[]>;
+@@ -119,6 +122,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
++    setStatuses: (ids, status) => request('POST', '/api/tickets/bulk-status', { ids, status }),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+     listActivity: (ticketId) => request('GET', `/api/tickets/${ticketId}/activity`),
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..9cd3c02 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -7,10 +7,23 @@ import { PriorityBadge } from './PriorityBadge.tsx';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
+-export function TicketRow({ ticket }: { ticket: TicketSummary }) {
++export interface RowSelection {
++  isSelected(id: number): boolean;
++  toggle(id: number): void;
++}
++
++export function TicketRow({ ticket, selection }: { ticket: TicketSummary; selection?: RowSelection }) {
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+     <tr>
++      {selection && (
++        <td>
++          <label className="select-row">
++            <input type="checkbox" checked={selection.isSelected(ticket.id)} onChange={() => selection.toggle(ticket.id)} />
++            <span className="visually-hidden">Select {ticket.title}</span>
++          </label>
++        </td>
++      )}
+       <td className="ticket-title">
+         <Link to={`/tickets/${ticket.id}`}>{ticket.title}</Link>
+         <LabelList labels={ticket.labels} />
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..9e9d344 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -1,11 +1,12 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
+-import { TicketRow } from './TicketRow.tsx';
++import { TicketRow, type RowSelection } from './TicketRow.tsx';
+ 
+-export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
++export function TicketTable({ tickets, selection }: { tickets: TicketSummary[]; selection?: RowSelection }) {
+   return (
+     <table className="tickets" aria-label="Tickets">
+       <thead>
+         <tr>
++          {selection && <td />}
+           <th scope="col">Title</th>
+           <th scope="col">Status</th>
+           <th scope="col">Priority</th>
+@@ -16,7 +17,7 @@ export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
+       </thead>
+       <tbody>
+         {tickets.map((ticket) => (
+-          <TicketRow key={ticket.id} ticket={ticket} />
++          <TicketRow key={ticket.id} ticket={ticket} selection={selection} />
+         ))}
+       </tbody>
+     </table>
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..008bb2b 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -1,5 +1,7 @@
+ import { useState } from 'react';
+ import { DEFAULT_PAGE_SIZE, type TicketQuery } from '../../../shared/query.ts';
++import { STATUS_LABELS } from '../../../shared/status.ts';
++import { STATUSES, type Status } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+@@ -13,6 +15,29 @@ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+   const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  const [chosen, setChosen] = useState<number[]>([]);
++  const [newStatus, setNewStatus] = useState<Status>('open');
++  const [message, setMessage] = useState('');
++  const [failure, setFailure] = useState<unknown>();
++
++  const selection = {
++    isSelected: (id: number) => chosen.includes(id),
++    toggle: (id: number) => setChosen((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])),
++  };
++
++  async function applyStatus() {
++    setFailure(undefined);
++    try {
++      const { updated, failed } = await api.setStatuses(chosen, newStatus);
++      let text = `Updated ${updated.length} ${updated.length === 1 ? 'ticket' : 'tickets'}.`;
++      if (failed.length > 0) text += ` ${failed.length} could not be updated.`;
++      setMessage(text);
++      setChosen([]);
++      tickets.reload();
++    } catch (error) {
++      setFailure(error);
++    }
++  }
+ 
+   return (
+     <section className="ticket-list">
+@@ -30,11 +55,32 @@ export function TicketListPage() {
+ 
+       <TicketFilters value={query} onChange={setQuery} />
+ 
++      {chosen.length > 0 && (
++        <div className="bulk-bar" role="toolbar" aria-label="Selected tickets">
++          <span>{chosen.length} selected</span>
++          <label>
++            New status
++            <select value={newStatus} onChange={(event) => setNewStatus(event.target.value as Status)}>
++              {STATUSES.map((status) => (
++                <option key={status} value={status}>
++                  {STATUS_LABELS[status]}
++                </option>
++              ))}
++            </select>
++          </label>
++          <button type="button" onClick={applyStatus}>
++            Apply
++          </button>
++        </div>
++      )}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <div role="status">{message}</div>
++
+       {tickets.status === 'error' && <ErrorMessage error={tickets.error} />}
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+ 
+       {tickets.data && tickets.data.items.length === 0 && <p className="empty">No tickets match these filters.</p>}
+-      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} />}
++      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} selection={selection} />}
+       {tickets.data && (
+         <Pagination
+           page={tickets.data.page}

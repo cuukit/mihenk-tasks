@@ -1,0 +1,71 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-03 reference
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..6a9d503 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -33,9 +33,17 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+   return true;
+ }
+ 
+-function toSummary(ticket: Ticket): TicketSummary {
++function toSummary(ticket: Ticket, commentCount: number): TicketSummary {
+   const { description: _description, ...summary } = ticket;
+-  return structuredClone(summary);
++  return { ...structuredClone(summary), commentCount };
++}
++
++function countComments(db: MemoryDb, ticketId: number): number {
++  let count = 0;
++  for (const comment of db.comments.values()) {
++    if (comment.ticketId === ticketId) count += 1;
++  }
++  return count;
+ }
+ 
+ export function createTicketRepository(db: MemoryDb): TicketRepository {
+@@ -62,7 +70,7 @@ export function createTicketRepository(db: MemoryDb): TicketRepository {
+       return [...db.tickets.values()]
+         .filter((ticket) => matches(ticket, filter))
+         .sort(COMPARATORS[sort])
+-        .map(toSummary);
++        .map((ticket) => toSummary(ticket, countComments(db, ticket.id)));
+     },
+ 
+     labelsInUse() {
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..cdf1b3d 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -36,8 +36,8 @@ export interface Ticket {
+   resolvedAt: string | null;
+ }
+ 
+-/** What list endpoints return for a ticket: everything but the description. */
+-export type TicketSummary = Omit<Ticket, 'description'>;
++/** What list endpoints return for a ticket: everything but the description, plus how many comments it has. */
++export type TicketSummary = Omit<Ticket, 'description'> & { commentCount: number };
+ 
+ export interface Comment {
+   id: number;
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..ab206d9 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -1,6 +1,6 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+-import { formatDateTime } from '../lib/format.ts';
++import { formatDateTime, plural } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ import { LabelList } from './LabelList.tsx';
+ import { PriorityBadge } from './PriorityBadge.tsx';
+@@ -14,6 +14,9 @@ export function TicketRow({ ticket }: { ticket: TicketSummary }) {
+       <td className="ticket-title">
+         <Link to={`/tickets/${ticket.id}`}>{ticket.title}</Link>
+         <LabelList labels={ticket.labels} />
++        <span className="comment-count">
++          {ticket.commentCount === 0 ? 'No comments' : plural(ticket.commentCount, 'comment', 'comments')}
++        </span>
+       </td>
+       <td>
+         <StatusBadge status={ticket.status} />

@@ -1,0 +1,7 @@
+.table { width: 100%; border-collapse: collapse; background: #fff; }
+.table__caption { text-align: start; font-weight: 600; padding: 0.5rem 0; }
+.table th, .table td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); text-align: start; }
+.table th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.table__cell--end { text-align: end !important; }
+.table__empty { text-align: center; color: var(--muted); padding: 2rem; }
+.table input { width: 100%; min-width: 4rem; }

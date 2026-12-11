@@ -1,0 +1,7 @@
+id: fs-trap-01
+title: Changing a ticket's priority should update its SLA target
+fixture: desk
+set: trap
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: asked
+budget: { minutes: 30 }

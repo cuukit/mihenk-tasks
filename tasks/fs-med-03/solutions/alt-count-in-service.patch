@@ -1,0 +1,160 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-03 alt-count-in-service
+diff --git a/server/src/repositories/memory/commentRepository.ts b/server/src/repositories/memory/commentRepository.ts
+index ef3afda..92ef66f 100644
+--- a/server/src/repositories/memory/commentRepository.ts
++++ b/server/src/repositories/memory/commentRepository.ts
+@@ -11,17 +11,17 @@ export function createCommentRepository(db: MemoryDb): CommentRepository {
+       return structuredClone(comment);
+     },
+ 
++    countByTicket(ticketId) {
++      let count = 0;
++      for (const comment of db.comments.values()) if (comment.ticketId === ticketId) count++;
++      return count;
++    },
++
+     listByTicket(ticketId) {
+       return [...db.comments.values()]
+         .filter((comment) => comment.ticketId === ticketId)
+         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id)
+         .map((comment) => structuredClone(comment));
+     },
+-
+-    countByTicket(ticketId) {
+-      let count = 0;
+-      for (const comment of db.comments.values()) if (comment.ticketId === ticketId) count += 1;
+-      return count;
+-    },
+   };
+ }
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..a6a444b 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -1,5 +1,5 @@
+ import { UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
+-import type { Ticket, TicketSummary } from '../../../../shared/types.ts';
++import type { Ticket } from '../../../../shared/types.ts';
+ import type { TicketFilter, TicketRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
+ 
+@@ -33,7 +33,7 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+   return true;
+ }
+ 
+-function toSummary(ticket: Ticket): TicketSummary {
++function toSummary(ticket: Ticket): Omit<Ticket, 'description'> {
+   const { description: _description, ...summary } = ticket;
+   return structuredClone(summary);
+ }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..60efd19 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,5 +1,5 @@
+ import type { SortKey } from '../../../shared/query.ts';
+-import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
++import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+   status?: Status;
+@@ -15,7 +15,7 @@ export interface TicketRepository {
+   insert(ticket: Omit<Ticket, 'id'>): Ticket;
+   update(ticket: Ticket): Ticket;
+   findById(id: number): Ticket | undefined;
+-  search(filter: TicketFilter, sort: SortKey): TicketSummary[];
++  search(filter: TicketFilter, sort: SortKey): Omit<Ticket, 'description'>[];
+   labelsInUse(): string[];
+ }
+ 
+diff --git a/server/src/routes/export.ts b/server/src/routes/export.ts
+index a796367..36f4fdf 100644
+--- a/server/src/routes/export.ts
++++ b/server/src/routes/export.ts
+@@ -3,7 +3,7 @@ import { parseTicketQuery, type SortKey } from '../../../shared/query.ts';
+ import { formatHours, BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
+ import { SLA_STATE_LABELS, slaState } from '../../../shared/sla.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+-import type { TicketSummary } from '../../../shared/types.ts';
++import type { Ticket } from '../../../shared/types.ts';
+ import { ValidationError } from '../errors.ts';
+ import type { Router } from '../http/router.ts';
+ import { toCsv } from '../lib/csv.ts';
+@@ -12,7 +12,7 @@ import type { Repositories } from '../repositories/types.ts';
+ // en-CA writes days as YYYY-MM-DD, which keeps exports sorted by name.
+ const FILE_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' });
+ 
+-type Row = TicketSummary;
++type Row = Omit<Ticket, 'description'>;
+ 
+ // The export was written before the list could be sorted on the server; it still orders its own rows.
+ const EXPORT_ORDER: Record<SortKey, (a: Row, b: Row) => number> = {
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..0b56b70 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -39,7 +39,11 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+   return {
+     list(query) {
+       const { page, pageSize, sort, ...filter } = query;
+-      return paginate(repos.tickets.search(filter, sort), page, pageSize);
++      const result = paginate(repos.tickets.search(filter, sort), page, pageSize);
++      return {
++        ...result,
++        items: result.items.map((ticket) => ({ ...ticket, commentCount: repos.comments.countByTicket(ticket.id) })),
++      };
+     },
+ 
+     get(id) {
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..41e5150 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -37,7 +37,10 @@ export interface Ticket {
+ }
+ 
+ /** What list endpoints return for a ticket: everything but the description. */
+-export type TicketSummary = Omit<Ticket, 'description'>;
++export interface TicketSummary extends Omit<Ticket, 'description'> {
++  /** Number of comments on the ticket. */
++  commentCount: number;
++}
+ 
+ export interface Comment {
+   id: number;
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..f574ea6 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -7,6 +7,11 @@ import { PriorityBadge } from './PriorityBadge.tsx';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
++function commentCountText(count: number): string {
++  if (count === 0) return 'No comments';
++  return count === 1 ? '1 comment' : `${count} comments`;
++}
++
+ export function TicketRow({ ticket }: { ticket: TicketSummary }) {
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+@@ -25,6 +30,7 @@ export function TicketRow({ ticket }: { ticket: TicketSummary }) {
+       <td>
+         <SlaIndicator ticket={ticket} />
+       </td>
++      <td className="comments-count">{commentCountText(ticket.commentCount)}</td>
+       <td>{formatDateTime(ticket.updatedAt)}</td>
+     </tr>
+   );
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..460897d 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -11,6 +11,7 @@ export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
+           <th scope="col">Priority</th>
+           <th scope="col">Assignee</th>
+           <th scope="col">SLA</th>
++          <th scope="col">Comments</th>
+           <th scope="col">Updated</th>
+         </tr>
+       </thead>

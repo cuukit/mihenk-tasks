@@ -1,0 +1,264 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-hard-04 alt-present-in-routes
+diff --git a/server/src/app.ts b/server/src/app.ts
+index ac42f20..e8ac494 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -47,7 +47,7 @@ export function createApp(options: AppOptions = {}): RequestListener {
+   registerUserRoutes(router, services);
+   // Before the ticket routes, which would read "export.csv" as a ticket id.
+   registerExportRoutes(router, repos);
+-  registerTicketRoutes(router, services, repos);
++  registerTicketRoutes(router, services, repos, clock);
+   registerCommentRoutes(router, services);
+   registerTimeRoutes(router, services);
+   registerDashboardRoutes(router, services, repos);
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..276f707 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -1,28 +1,31 @@
+ import { parseTicketQuery } from '../../../shared/query.ts';
+ import { ValidationError } from '../errors.ts';
++import type { Clock } from '../clock.ts';
+ import type { Router } from '../http/router.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import type { Services } from '../services/index.ts';
+ import { ticketIdParam } from './params.ts';
++import { presentSla } from './withSla.ts';
+ 
+-export function registerTicketRoutes(router: Router, services: Services, repos: Repositories): void {
++export function registerTicketRoutes(router: Router, services: Services, repos: Repositories, clock: Clock): void {
+   router.get('/api/tickets', ({ query }) => {
+     const parsed = parseTicketQuery(query);
+     if (!parsed.ok) throw new ValidationError(parsed.errors);
+-    return { body: services.tickets.list(parsed.value) };
++    const page = services.tickets.list(parsed.value);
++    return { body: { ...page, items: page.items.map((ticket) => presentSla(ticket, clock)) } };
+   });
+ 
+   router.post('/api/tickets', async ({ body, userId }) => {
+-    return { status: 201, body: services.tickets.create(await body(), userId) };
++    return { status: 201, body: presentSla(services.tickets.create(await body(), userId), clock) };
+   });
+ 
+   router.get('/api/tickets/:id', ({ params }) => {
+-    return { body: services.tickets.get(ticketIdParam(params.id)) };
++    return { body: presentSla(services.tickets.get(ticketIdParam(params.id)), clock) };
+   });
+ 
+   router.patch('/api/tickets/:id', async ({ params, body, userId }) => {
+     const id = ticketIdParam(params.id);
+-    return { body: services.tickets.update(id, await body(), userId) };
++    return { body: presentSla(services.tickets.update(id, await body(), userId), clock) };
+   });
+ 
+   router.get('/api/tickets/:id/activity', ({ params }) => {
+diff --git a/server/src/routes/withSla.ts b/server/src/routes/withSla.ts
+new file mode 100644
+index 0000000..d3403e1
+--- /dev/null
++++ b/server/src/routes/withSla.ts
+@@ -0,0 +1,11 @@
++import { slaRemainingMs, slaState } from '../../../shared/sla.ts';
++import type { ServerSla, Ticket } from '../../../shared/types.ts';
++import type { Clock } from '../clock.ts';
++
++type SlaFields = Pick<Ticket, 'slaDueAt' | 'resolvedAt'>;
++
++/** The API answers with the SLA as of its own clock, so every viewer sees the same state. */
++export function presentSla<T extends SlaFields>(ticket: T, clock: Clock): T & ServerSla {
++  const now = clock.now();
++  return { ...ticket, slaState: slaState(ticket, now), slaRemainingMs: slaRemainingMs(ticket, now) };
++}
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..d4a5536 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -39,6 +39,12 @@ export interface Ticket {
+ /** What list endpoints return for a ticket: everything but the description. */
+ export type TicketSummary = Omit<Ticket, 'description'>;
+ 
++/** Added by the API to every ticket it returns, from the server's clock (shared/sla.ts). */
++export interface ServerSla {
++  slaState: 'on_track' | 'due_soon' | 'breached' | 'met';
++  slaRemainingMs: number;
++}
++
+ export interface Comment {
+   id: number;
+   ticketId: number;
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..4383f19 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -8,6 +8,7 @@ import type {
+   OutboxEmail,
+   Page,
+   PortalTicket,
++  ServerSla,
+   Summary,
+   Ticket,
+   TicketInput,
+@@ -44,10 +45,10 @@ export interface ApiClientOptions {
+ 
+ export interface ApiClient {
+   readonly userId: string | null;
+-  listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
+-  getTicket(id: number): Promise<Ticket>;
+-  createTicket(input: TicketInput): Promise<Ticket>;
+-  updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
++  listTickets(query?: TicketQuery): Promise<Page<TicketSummary & ServerSla>>;
++  getTicket(id: number): Promise<Ticket & ServerSla>;
++  createTicket(input: TicketInput): Promise<Ticket & ServerSla>;
++  updateTicket(id: number, patch: TicketPatch): Promise<Ticket & ServerSla>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+   listActivity(ticketId: number): Promise<ActivityEvent[]>;
+diff --git a/web/src/components/SlaIndicator.test.tsx b/web/src/components/SlaIndicator.test.tsx
+index 774b645..4cdb670 100644
+--- a/web/src/components/SlaIndicator.test.tsx
++++ b/web/src/components/SlaIndicator.test.tsx
+@@ -1,31 +1,25 @@
+ import { render, screen } from '@testing-library/react';
+ import { describe, expect, it } from 'vitest';
+-import { ClockProvider } from '../hooks/useClock.tsx';
++import type { ServerSla } from '../../../shared/types.ts';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ 
+-function renderAt(now: string, ticket: { slaDueAt: string; resolvedAt: string | null }) {
+-  return render(
+-    <ClockProvider value={() => new Date(now)}>
+-      <SlaIndicator ticket={ticket} />
+-    </ClockProvider>,
+-  );
++function renderWith(sla: ServerSla) {
++  return render(<SlaIndicator ticket={{ slaDueAt: '2026-03-10T16:00:00.000Z', ...sla }} />);
+ }
+ 
+ describe('SlaIndicator', () => {
+-  const due = '2026-03-10T16:00:00.000Z';
+-
+   it('shows the time left', () => {
+-    renderAt('2026-03-10T12:40:00Z', { slaDueAt: due, resolvedAt: null });
++    renderWith({ slaState: 'on_track', slaRemainingMs: (3 * 60 + 20) * 60_000 });
+     expect(screen.getByText('Due in 3h 20m')).toBeInTheDocument();
+   });
+ 
+   it('shows a breach', () => {
+-    renderAt('2026-03-10T17:00:00Z', { slaDueAt: due, resolvedAt: null });
++    renderWith({ slaState: 'breached', slaRemainingMs: -60 * 60_000 });
+     expect(screen.getByText('Breached')).toBeInTheDocument();
+   });
+ 
+   it('shows a met target for resolved tickets', () => {
+-    renderAt('2026-03-11T00:00:00Z', { slaDueAt: due, resolvedAt: '2026-03-10T15:00:00.000Z' });
++    renderWith({ slaState: 'met', slaRemainingMs: -8 * 60 * 60_000 });
+     expect(screen.getByText('Met')).toBeInTheDocument();
+   });
+ });
+diff --git a/web/src/components/SlaIndicator.tsx b/web/src/components/SlaIndicator.tsx
+index 1259105..e3b46a7 100644
+--- a/web/src/components/SlaIndicator.tsx
++++ b/web/src/components/SlaIndicator.tsx
+@@ -1,13 +1,10 @@
+-import { slaRemainingMs, slaState } from '../../../shared/sla.ts';
+-import type { Ticket } from '../../../shared/types.ts';
+-import { useNow } from '../hooks/useClock.tsx';
++import type { ServerSla, Ticket } from '../../../shared/types.ts';
+ import { formatDateTime, formatDuration } from '../lib/format.ts';
+ 
+-type SlaTicket = Pick<Ticket, 'slaDueAt' | 'resolvedAt'>;
++type SlaTicket = Pick<Ticket, 'slaDueAt'> & ServerSla;
+ 
+ export function SlaIndicator({ ticket }: { ticket: SlaTicket }) {
+-  const now = useNow();
+-  const state = slaState(ticket, now);
++  const state = ticket.slaState;
+   const title = `Target: ${formatDateTime(ticket.slaDueAt)}`;
+   let text: string;
+   switch (state) {
+@@ -18,7 +15,7 @@ export function SlaIndicator({ ticket }: { ticket: SlaTicket }) {
+       text = 'Breached';
+       break;
+     default:
+-      text = `Due in ${formatDuration(slaRemainingMs(ticket, now))}`;
++      text = `Due in ${formatDuration(ticket.slaRemainingMs)}`;
+   }
+   return (
+     <span className={`sla sla-${state}`} title={title}>
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..7f67246 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -1,4 +1,4 @@
+-import type { TicketSummary } from '../../../shared/types.ts';
++import type { ServerSla, TicketSummary } from '../../../shared/types.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+@@ -7,7 +7,7 @@ import { PriorityBadge } from './PriorityBadge.tsx';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
+-export function TicketRow({ ticket }: { ticket: TicketSummary }) {
++export function TicketRow({ ticket }: { ticket: TicketSummary & ServerSla }) {
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+     <tr>
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..4485284 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -1,7 +1,7 @@
+-import type { TicketSummary } from '../../../shared/types.ts';
++import type { ServerSla, TicketSummary } from '../../../shared/types.ts';
+ import { TicketRow } from './TicketRow.tsx';
+ 
+-export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
++export function TicketTable({ tickets }: { tickets: Array<TicketSummary & ServerSla> }) {
+   return (
+     <table className="tickets" aria-label="Tickets">
+       <thead>
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index c322720..6bc8ed0 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -1,6 +1,6 @@
+ import { useState } from 'react';
+ import { TRANSITIONS } from '../../../shared/status.ts';
+-import type { Status, Ticket } from '../../../shared/types.ts';
++import type { ServerSla, Status, Ticket } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ActivityList } from '../components/ActivityList.tsx';
+ import { CommentForm } from '../components/CommentForm.tsx';
+@@ -17,6 +17,8 @@ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ 
++type ShownTicket = Ticket & ServerSla;
++
+ const ACTION_LABELS: Record<Status, string> = {
+   open: 'Reopen',
+   in_progress: 'Start progress',
+@@ -24,7 +26,7 @@ const ACTION_LABELS: Record<Status, string> = {
+   closed: 'Close',
+ };
+ 
+-function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket: Ticket): void }) {
++function TicketDetails({ ticket, onChange }: { ticket: ShownTicket; onChange(ticket: ShownTicket): void }) {
+   const api = useApi();
+   const assignee = useUserName(ticket.assigneeId);
+   const [failure, setFailure] = useState<unknown>();
+@@ -96,10 +98,10 @@ export function TicketDetailPage({ id }: { id: number }) {
+   const comments = useAsync(() => api.listComments(id), `comments-${id}`);
+   const time = useAsync(() => api.getTime(id), `time-${id}`);
+   const activity = useAsync(() => api.listActivity(id), `activity-${id}`);
+-  const [updated, setUpdated] = useState<Ticket>();
++  const [updated, setUpdated] = useState<ShownTicket>();
+   const ticket = updated?.id === id ? updated : loaded.data;
+ 
+-  function changed(next: Ticket) {
++  function changed(next: ShownTicket) {
+     setUpdated(next);
+     activity.reload();
+   }

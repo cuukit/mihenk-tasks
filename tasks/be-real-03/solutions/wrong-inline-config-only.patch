@@ -1,0 +1,84 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/lib/cli-engine/lint-result-cache.js b/lib/cli-engine/lint-result-cache.js
+index 1a2c465..7a681a6 100644
+--- a/lib/cli-engine/lint-result-cache.js
++++ b/lib/cli-engine/lint-result-cache.js
+@@ -50,15 +50,24 @@ function isValidCacheStrategy(cacheStrategy) {
+  * @param {Config} config The config.
+  * @returns {string} The hash of the config
+  */
+-function hashOfConfigFor(config) {
+-	if (!configHashCache.has(config)) {
+-		configHashCache.set(
+-			config,
+-			hash(`${pkg.version}_${nodeVersion}_${stringify(config)}`),
++function hashOfConfigFor(config, allowInlineConfig) {
++	const key = `${allowInlineConfig}`;
++	let hashes = configHashCache.get(config);
++
++	if (!hashes) {
++		hashes = new Map();
++		configHashCache.set(config, hashes);
++	}
++	if (!hashes.has(key)) {
++		hashes.set(
++			key,
++			hash(
++				`${pkg.version}_${nodeVersion}_${stringify(config)}_${key}`,
++			),
+ 		);
+ 	}
+ 
+-	return configHashCache.get(config);
++	return hashes.get(key);
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -76,7 +85,8 @@ class LintResultCache {
+ 	 * @param {string} cacheFileLocation The cache file location.
+ 	 * @param {"metadata" | "content"} cacheStrategy The cache strategy to use.
+ 	 */
+-	constructor(cacheFileLocation, cacheStrategy) {
++	constructor(cacheFileLocation, cacheStrategy, { allowInlineConfig = true } = {}) {
++		this.allowInlineConfig = allowInlineConfig;
+ 		assert(cacheFileLocation, "Cache file location is required");
+ 		assert(cacheStrategy, "Cache strategy is required");
+ 		assert(
+@@ -178,7 +188,7 @@ class LintResultCache {
+ 			return null;
+ 		}
+ 
+-		const hashOfConfig = hashOfConfigFor(config);
++		const hashOfConfig = hashOfConfigFor(config, this.allowInlineConfig);
+ 		const changed =
+ 			fileDescriptor.changed ||
+ 			fileDescriptor.meta.data.hashOfConfig !== hashOfConfig;
+@@ -232,7 +242,7 @@ class LintResultCache {
+ 
+ 			fileDescriptor.meta.data = {
+ 				results: resultToSerialize,
+-				hashOfConfig: hashOfConfigFor(config),
++				hashOfConfig: hashOfConfigFor(config, this.allowInlineConfig),
+ 			};
+ 		}
+ 	}
+diff --git a/lib/eslint/eslint-helpers.js b/lib/eslint/eslint-helpers.js
+index 0810f22..9553ea2 100644
+--- a/lib/eslint/eslint-helpers.js
++++ b/lib/eslint/eslint-helpers.js
+@@ -1071,8 +1071,13 @@ function getCacheFile(cacheFile, cwd, { prefix = ".cache_" } = {}) {
+  * @param {string} cacheFilePath The path to the cache file.
+  * @returns {?LintResultCache} A new lint result cache or `null`.
+  */
+-function createLintResultCache({ cache, cacheStrategy }, cacheFilePath) {
+-	return cache ? new LintResultCache(cacheFilePath, cacheStrategy) : null;
++function createLintResultCache(
++	{ allowInlineConfig, cache, cacheStrategy },
++	cacheFilePath,
++) {
++	return cache
++		? new LintResultCache(cacheFilePath, cacheStrategy, { allowInlineConfig })
++		: null;
+ }
+ 
+ //-----------------------------------------------------------------------------

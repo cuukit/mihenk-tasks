@@ -1,0 +1,9 @@
+id: react-hook-form
+source: { git: https://github.com/react-hook-form/react-hook-form.git, license: MIT }
+# package.json names no packageManager; the lockfile is pnpm v9 and the workspace file uses allowBuilds, so pnpm 11.5.0 is pinned through corepack.
+install: [[sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm@11.5.0 install --frozen-lockfile --ignore-scripts"]]
+test: [npx, jest, --config, ./scripts/jest/jest.config.js, src/__tests__/useForm]
+gate: [[npx, jest, --config, ./scripts/jest/jest.config.js]]
+protected: ["**/__tests__/**", "**/*.test.tsx", "**/*.test.ts", "scripts/jest/**"]
+install_scripts: false
+timeout_minutes: 15

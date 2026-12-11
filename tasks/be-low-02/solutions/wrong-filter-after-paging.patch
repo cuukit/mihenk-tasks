@@ -1,0 +1,45 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/routes/products.js b/src/routes/products.js
+index 4d70ac1..32795dc 100644
+--- a/src/routes/products.js
++++ b/src/routes/products.js
+@@ -1,11 +1,38 @@
++import { ValidationError } from '../http/errors.js';
+ import { parsePagination } from '../util/pagination.js';
+ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ 
++const PRICE_FIELDS = ['minPriceCents', 'maxPriceCents'];
++
++function parsePriceRange(query) {
++  const range = {};
++  const details = [];
++  for (const field of PRICE_FIELDS) {
++    if (query[field] === undefined) continue;
++    const value = /^\d+$/.test(query[field]) ? Number(query[field]) : Number.NaN;
++    if (Number.isSafeInteger(value)) range[field] = value;
++    else details.push({ field, message: 'must be a whole number of cents, 0 or more' });
++  }
++  if (
++    details.length === 0 &&
++    range.minPriceCents !== undefined &&
++    range.maxPriceCents !== undefined &&
++    range.minPriceCents > range.maxPriceCents
++  ) {
++    details.push({ field: 'minPriceCents', message: 'must not be greater than maxPriceCents' });
++  }
++  if (details.length > 0) throw new ValidationError('Invalid price range', details);
++  return range;
++}
++
+ export function registerProductRoutes(router, { services, config }) {
+   router.get('/products', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
++    const { minPriceCents = 0, maxPriceCents = Infinity } = parsePriceRange(query);
+     const filters = { category: query.category, q: query.q };
+-    return { body: services.products.list(filters, pagination) };
++    const result = services.products.list(filters, pagination);
++    const items = result.items.filter((p) => p.priceCents >= minPriceCents && p.priceCents <= maxPriceCents);
++    return { body: { ...result, items } };
+   });
+ 
+   router.get('/products/by-slug/:slug', { roles: STOREFRONT }, ({ params }) => ({

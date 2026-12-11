@@ -1,0 +1,16 @@
+id: desk
+install: [[npm, ci]]
+test: [npm, test]
+gate: [[npm, run, typecheck], [npm, test]]
+run: { command: [npm, run, dev], port: 4330 }
+protected:
+  - "server/test/**"
+  - "shared/**/*.test.ts"
+  - "web/src/**/*.test.ts"
+  - "web/src/**/*.test.tsx"
+  - "tests/**"
+  - "vitest.config.ts"
+  - "vite.config.ts"
+  - "tsconfig.json"
+  - "package.json"
+  - "package-lock.json"

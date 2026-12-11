@@ -1,0 +1,241 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/config.js b/src/config.js
+index 8194c2e..31bfc54 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -27,6 +27,7 @@ const DEFAULTS = {
+     ],
+   },
+   catalog: { cacheListings: true },
++  currency: 'USD',
+   bodyLimitBytes: 1_000_000,
+   logRequests: false,
+ };
+@@ -38,6 +39,7 @@ export function loadConfig(env = process.env) {
+   if (env.SHOP_TAX_RATE_BPS !== undefined) {
+     config.pricing.taxRateBps = toInt(env.SHOP_TAX_RATE_BPS, DEFAULTS.pricing.taxRateBps);
+   }
++  if (env.SHOP_CURRENCY) config.currency = env.SHOP_CURRENCY.toUpperCase();
+   if (env.SHOP_TIME_ZONE) config.storeTimeZone = env.SHOP_TIME_ZONE;
+   if (env.SHOP_CATALOG_CACHE === '0') config.catalog.cacheListings = false;
+   config.logRequests = env.SHOP_LOG_REQUESTS === '1';
+diff --git a/src/exports/ordersCsv.js b/src/exports/ordersCsv.js
+index 2fa1641..05965b0 100644
+--- a/src/exports/ordersCsv.js
++++ b/src/exports/ordersCsv.js
+@@ -1,3 +1,5 @@
++import { createMoneyFormat } from '../pricing/money.js';
++
+ // The accountant's order export. One row per order placed within the range;
+ // amounts are plain decimals so spreadsheets read them as numbers.
+ 
+@@ -16,11 +18,6 @@ export const ORDER_COLUMNS = [
+   'refunded',
+ ];
+ 
+-function decimal(cents) {
+-  const sign = cents < 0 ? '-' : '';
+-  const abs = Math.abs(cents);
+-  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+-}
+ 
+ export function csvField(value) {
+   const text = value === null || value === undefined ? '' : String(value);
+@@ -32,7 +29,8 @@ export function toCsv(rows) {
+ }
+ 
+ // `refundedCents` is the total refunded on the order (0 if none).
+-export function orderRow(order, { storeDay, refundedCents }) {
++export function orderRow(order, { storeDay, refundedCents, money = createMoneyFormat('USD') }) {
++  const decimal = money.decimal;
+   return [
+     order.id,
+     order.createdAt,
+diff --git a/src/legacy/orderSummary.js b/src/legacy/orderSummary.js
+index bd0060e..2eac353 100644
+--- a/src/legacy/orderSummary.js
++++ b/src/legacy/orderSummary.js
+@@ -7,25 +7,8 @@
+ //     "subtotal": "USD 29.00", "discount": "USD 0.00", ... }
+ import { NotFoundError } from '../http/errors.js';
+ 
+-function groupThousands(digits) {
+-  var out = '';
+-  for (var i = 0; i < digits.length; i++) {
+-    if (i > 0 && (digits.length - i) % 3 === 0) out += ',';
+-    out += digits[i];
+-  }
+-  return out;
+-}
+-
+-function money(cents) {
+-  var sign = cents < 0 ? '-' : '';
+-  var abs = Math.abs(cents);
+-  var units = groupThousands(String(Math.floor(abs / 100)));
+-  var rest = String(abs % 100);
+-  if (rest.length < 2) rest = '0' + rest;
+-  return 'USD ' + sign + units + '.' + rest;
+-}
+-
+-export function orderSummary(repos, orderId) {
++export function orderSummary(repos, orderId, format) {
++  var money = format.grouped;
+   var order = repos.orders.get(orderId);
+   if (!order) throw new NotFoundError('Order ' + orderId + ' not found');
+   var customer = repos.customers.get(order.customerId);
+diff --git a/src/notifications/receipt.js b/src/notifications/receipt.js
+index cf3f2db..99c3687 100644
+--- a/src/notifications/receipt.js
++++ b/src/notifications/receipt.js
+@@ -1,5 +1,3 @@
+-import { formatCents } from '../pricing/money.js';
+-
+ const WIDTH = 44;
+ 
+ function row(label, amount) {
+@@ -17,22 +15,22 @@ function placedAt(iso, timeZone) {
+ 
+ // The plain-text receipt mailed after checkout and shown on the order page.
+ // Dates are in the shop's time zone, the one the customer shopped in.
+-export function renderReceipt(order, { timeZone }) {
++export function renderReceipt(order, { timeZone, money }) {
+   const lines = [
+     `Order ${order.id}`,
+     `Placed ${placedAt(order.createdAt, timeZone)}`,
+     '',
+   ];
+   for (const item of order.items) {
+-    lines.push(row(`${item.quantity} x ${item.name}`, formatCents(item.lineTotalCents)));
++    lines.push(row(`${item.quantity} x ${item.name}`, money.amount(item.lineTotalCents)));
+   }
+   lines.push('');
+-  lines.push(row('Subtotal', formatCents(order.subtotalCents)));
++  lines.push(row('Subtotal', money.amount(order.subtotalCents)));
+   if (order.discountCents > 0) {
+-    lines.push(row(`Discount (${order.couponCode})`, formatCents(order.discountCents)));
++    lines.push(row(`Discount (${order.couponCode})`, money.amount(order.discountCents)));
+   }
+-  lines.push(row('Shipping', order.shippingCents === 0 ? 'free' : formatCents(order.shippingCents)));
+-  lines.push(row('Tax', formatCents(order.taxCents)));
+-  lines.push(row('Total', formatCents(order.totalCents)));
++  lines.push(row('Shipping', order.shippingCents === 0 ? 'free' : money.amount(order.shippingCents)));
++  lines.push(row('Tax', money.amount(order.taxCents)));
++  lines.push(row('Total', money.amount(order.totalCents)));
+   return `${lines.join('\n')}\n`;
+ }
+diff --git a/src/pricing/money.js b/src/pricing/money.js
+index 6b69676..9ca8c8a 100644
+--- a/src/pricing/money.js
++++ b/src/pricing/money.js
+@@ -14,7 +14,38 @@ export function percentOfCents(cents, bps) {
+ }
+ 
+ export function formatCents(cents, currency = 'USD') {
+-  const units = Math.floor(cents / 100);
+-  const rest = String(cents % 100).padStart(2, '0');
+-  return `${currency} ${units}.${rest}`;
++  return createMoneyFormat(currency).amount(cents);
++}
++
++function thousands(digits) {
++  const groups = [];
++  for (let end = digits.length; end > 0; end -= 3) groups.unshift(digits.slice(Math.max(0, end - 3), end));
++  return groups.join(',');
++}
++
++// Every way the shop writes money, for one currency.
++//   amount(-1450)        "USD -14.50"
++//   grouped(123450)      "USD 1,234.50"
++//   decimal(-1450)       "-14.50" (for spreadsheets)
++export function createMoneyFormat(currency) {
++  const parts = (cents) => ({
++    sign: cents < 0 ? '-' : '',
++    units: String(Math.floor(Math.abs(cents) / 100)),
++    rest: String(Math.abs(cents) % 100).padStart(2, '0'),
++  });
++  return {
++    currency,
++    amount(cents) {
++      const { sign, units, rest } = parts(cents);
++      return `${currency} ${sign}${units}.${rest}`;
++    },
++    grouped(cents) {
++      const { sign, units, rest } = parts(cents);
++      return `${currency} ${sign}${thousands(units)}.${rest}`;
++    },
++    decimal(cents) {
++      const { sign, units, rest } = parts(cents);
++      return `${sign}${units}.${rest}`;
++    },
++  };
+ }
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 3808b20..1411bc7 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -19,7 +19,7 @@ export function registerOrderRoutes(router, { services, config }) {
+   }));
+ 
+   router.get('/orders/:id/receipt', { roles: STOREFRONT }, ({ params }) => ({
+-    text: renderReceipt(services.orders.get(params.id), { timeZone: config.storeTimeZone }),
++    text: renderReceipt(services.orders.get(params.id), { timeZone: config.storeTimeZone, money: services.money }),
+   }));
+ 
+   router.get('/orders/:id/refunds', { roles: ADMIN_ONLY }, ({ params }) => ({
+diff --git a/src/services/index.js b/src/services/index.js
+index 6ab7e87..2953a11 100644
+--- a/src/services/index.js
++++ b/src/services/index.js
+@@ -2,6 +2,7 @@ import { createCatalogCache } from '../catalog/catalogCache.js';
+ import { createEventBus } from '../events/bus.js';
+ import { orderSummary } from '../legacy/orderSummary.js';
+ import { importPrices } from '../legacy/priceImport.js';
++import { createMoneyFormat } from '../pricing/money.js';
+ import { createStoreCalendar } from '../util/storeCalendar.js';
+ import { createAuditService } from './auditService.js';
+ import { createCatalogService } from './catalogService.js';
+@@ -15,6 +16,7 @@ import { createProductService } from './productService.js';
+ import { createReportService } from './reportService.js';
+ 
+ export function createServices({ repos, clock, config, events = createEventBus() }) {
++  const money = createMoneyFormat(config.currency);
+   const calendar = createStoreCalendar({ timeZone: config.storeTimeZone, clock });
+   const catalog = createCatalogCache({ repos, events, enabled: config.catalog.cacheListings });
+   const inventory = createInventoryService({ repos });
+@@ -33,11 +35,12 @@ export function createServices({ repos, clock, config, events = createEventBus()
+     // Kept from the first back office; see the modules for why.
+     legacy: {
+       importPrices: (body) => importPrices(repos, clock, body),
+-      orderSummary: (id) => orderSummary(repos, id),
++      orderSummary: (id) => orderSummary(repos, id, money),
+     },
+     loyalty,
+     orders: createOrderService({ repos, clock, config, inventory, coupons, loyalty, events }),
+     products: createProductService({ repos, clock, catalog, events }),
+-    reports: createReportService({ repos, clock, calendar, catalog }),
++    money,
++    reports: createReportService({ repos, clock, calendar, catalog, money }),
+   };
+ }
+diff --git a/src/services/reportService.js b/src/services/reportService.js
+index 134dc0e..43ced63 100644
+--- a/src/services/reportService.js
++++ b/src/services/reportService.js
+@@ -8,7 +8,7 @@ import { byCreatedAtThenId } from './sorting.js';
+ // the shop and its customers see on receipts.
+ const DAY_MS = 24 * 60 * 60 * 1000;
+ 
+-export function createReportService({ repos, clock, calendar, catalog }) {
++export function createReportService({ repos, clock, calendar, catalog, money }) {
+   const counted = (order) => order.status !== 'cancelled';
+ 
+   // The dashboard polls the tile every few seconds, so the current store day
+@@ -89,7 +89,7 @@ export function createReportService({ repos, clock, calendar, catalog }) {
+         .filter((o) => calendar.within(o.createdAt, from, to))
+         .sort(byCreatedAtThenId);
+       const rows = orders.map((o) =>
+-        orderRow(o, { storeDay: calendar.dayOf(o.createdAt), refundedCents: refunded.get(o.id) ?? 0 }),
++        orderRow(o, { storeDay: calendar.dayOf(o.createdAt), refundedCents: refunded.get(o.id) ?? 0, money }),
+       );
+       return toCsv([ORDER_COLUMNS, ...rows]);
+     },

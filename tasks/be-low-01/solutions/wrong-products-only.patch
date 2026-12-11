@@ -1,0 +1,16 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/routes/products.js b/src/routes/products.js
+index 4d70ac1..4748492 100644
+--- a/src/routes/products.js
++++ b/src/routes/products.js
+@@ -5,7 +5,9 @@ export function registerProductRoutes(router, { services, config }) {
+   router.get('/products', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+     const filters = { category: query.category, q: query.q };
+-    return { body: services.products.list(filters, pagination) };
++    const result = services.products.list(filters, pagination);
++    // hasMore from the helper is wrong when the last page is full.
++    return { body: { ...result, hasMore: result.page * result.limit < result.total } };
+   });
+ 
+   router.get('/products/by-slug/:slug', { roles: STOREFRONT }, ({ params }) => ({

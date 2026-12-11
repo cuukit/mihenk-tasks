@@ -1,0 +1,88 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-hard-02 wrong-page-only
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..db9a488 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -47,6 +47,7 @@ export interface ApiClient {
+   listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
++  createFollowUp(id: number): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+@@ -118,6 +119,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     },
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
++    createFollowUp: async (id) => {
++      const old: Ticket = await request('GET', `/api/tickets/${id}`);
++      return request('POST', '/api/tickets', { title: `Follow-up to #${id}: ${old.title}`, description: old.description, requester: old.requester, priority: old.priority, labels: old.labels });
++    },
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+diff --git a/web/src/pages/TicketDetailPage.test.tsx b/web/src/pages/TicketDetailPage.test.tsx
+index 309c753..0aa4ea6 100644
+--- a/web/src/pages/TicketDetailPage.test.tsx
++++ b/web/src/pages/TicketDetailPage.test.tsx
+@@ -24,7 +24,7 @@ describe('TicketDetailPage', () => {
+   it('offers only the moves the workflow allows', async () => {
+     renderApp(server, { path: '/tickets/13' });
+     const actions = await screen.findByRole('group', { name: 'Change status' });
+-    expect(within(actions).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reopen']);
++    expect(within(actions).getAllByRole('button').map((b) => b.textContent)).toEqual(['Create follow-up']);
+   });
+ 
+   it('resolves a ticket', async () => {
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index c322720..6a569e1 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -15,7 +15,7 @@ import { TimeLog } from '../components/TimeLog.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+-import { Link } from '../router.tsx';
++import { Link, useRouter } from '../router.tsx';
+ 
+ const ACTION_LABELS: Record<Status, string> = {
+   open: 'Reopen',
+@@ -27,8 +27,19 @@ const ACTION_LABELS: Record<Status, string> = {
+ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket: Ticket): void }) {
+   const api = useApi();
+   const assignee = useUserName(ticket.assigneeId);
++  const { navigate } = useRouter();
+   const [failure, setFailure] = useState<unknown>();
+ 
++  async function followUp() {
++    setFailure(undefined);
++    try {
++      const next = await api.createFollowUp(ticket.id);
++      navigate(`/tickets/${next.id}`);
++    } catch (error) {
++      setFailure(error);
++    }
++  }
++
+   async function move(status: Status) {
+     setFailure(undefined);
+     try {
+@@ -73,11 +84,16 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+       </dl>
+ 
+       <div className="status-actions" role="group" aria-label="Change status">
+-        {TRANSITIONS[ticket.status].map((status) => (
++        {TRANSITIONS[ticket.status].filter((status) => ticket.status !== 'closed' || status !== 'open').map((status) => (
+           <button key={status} type="button" onClick={() => move(status)}>
+             {ACTION_LABELS[status]}
+           </button>
+         ))}
++        {ticket.status === 'closed' && (
++          <button type="button" onClick={followUp}>
++            Create follow-up
++          </button>
++        )}
+       </div>
+       {failure !== undefined && <ErrorMessage error={failure} />}
+ 

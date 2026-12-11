@@ -1,0 +1,110 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/routes/products.js b/src/routes/products.js
+index 4d70ac1..65e8162 100644
+--- a/src/routes/products.js
++++ b/src/routes/products.js
+@@ -4,7 +4,12 @@ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ export function registerProductRoutes(router, { services, config }) {
+   router.get('/products', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+-    const filters = { category: query.category, q: query.q };
++    const filters = {
++      category: query.category,
++      q: query.q,
++      minPriceCents: query.minPriceCents,
++      maxPriceCents: query.maxPriceCents,
++    };
+     return { body: services.products.list(filters, pagination) };
+   });
+ 
+diff --git a/src/services/productService.js b/src/services/productService.js
+index e6f05a3..e140301 100644
+--- a/src/services/productService.js
++++ b/src/services/productService.js
+@@ -1,8 +1,8 @@
+ import { EVENTS } from '../events/bus.js';
+-import { ConflictError, NotFoundError, UnprocessableError } from '../http/errors.js';
++import { ConflictError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
+ import { paginate } from '../util/pagination.js';
+ import { slugify } from '../util/strings.js';
+-import { productPatchSchema, productSchema } from '../validation/productSchema.js';
++import { productPatchSchema, productPriceFilterSchema, productSchema } from '../validation/productSchema.js';
+ import { validate, validatePatch } from '../validation/schema.js';
+ import { byNameThenId } from './sorting.js';
+ 
+@@ -30,6 +30,17 @@ export function createProductService({ repos, clock, catalog, events }) {
+     return slug;
+   }
+ 
++  function priceRange(rawFilter) {
++    const present = Object.fromEntries(Object.entries(rawFilter).filter(([, v]) => v !== undefined));
++    const { minPriceCents = 0, maxPriceCents = Number.MAX_SAFE_INTEGER } = validate(productPriceFilterSchema, present);
++    if (minPriceCents > maxPriceCents) {
++      throw new ValidationError('Invalid price range', [
++        { field: 'minPriceCents', message: 'must be less than or equal to maxPriceCents' },
++      ]);
++    }
++    return (priceCents) => priceCents >= minPriceCents && priceCents <= maxPriceCents;
++  }
++
+   return {
+     get,
+ 
+@@ -39,7 +50,8 @@ export function createProductService({ repos, clock, catalog, events }) {
+       return product;
+     },
+ 
+-    list({ category, q } = {}, pagination) {
++    list({ category, q, ...priceFilter } = {}, pagination) {
++      const price = priceRange(priceFilter);
+       let products = catalog.activeProducts();
+       if (category !== undefined) {
+         const cat = repos.categories.findBySlug(category);
+@@ -49,6 +61,7 @@ export function createProductService({ repos, clock, catalog, events }) {
+         const needle = q.trim().toLowerCase();
+         products = products.filter((p) => p.name.toLowerCase().includes(needle));
+       }
++      products = products.filter((p) => price(p.priceCents));
+       products.sort(byNameThenId);
+       return paginate(products, pagination);
+     },
+diff --git a/src/validation/productSchema.js b/src/validation/productSchema.js
+index db706b8..685d65c 100644
+--- a/src/validation/productSchema.js
++++ b/src/validation/productSchema.js
+@@ -1,4 +1,4 @@
+-import { boolean, integer, optional, string } from './schema.js';
++import { boolean, digitsInteger, integer, optional, string } from './schema.js';
+ 
+ export const SKU_PATTERN = /^[A-Z0-9][A-Z0-9-]{1,31}$/;
+ 
+@@ -20,3 +20,9 @@ export const productPatchSchema = {
+   categoryId: productSchema.categoryId,
+   active: productSchema.active,
+ };
++
++// Filters of GET /products that need validation.
++export const productPriceFilterSchema = {
++  minPriceCents: optional(digitsInteger()),
++  maxPriceCents: optional(digitsInteger()),
++};
+diff --git a/src/validation/schema.js b/src/validation/schema.js
+index 640b449..1debefb 100644
+--- a/src/validation/schema.js
++++ b/src/validation/schema.js
+@@ -122,3 +122,15 @@ export function arrayOf(itemSchema, { min = 0, max = 1000 } = {}) {
+     return errors.length > 0 ? { errors } : ok(out);
+   };
+ }
++
++// Query string values arrive as strings; this rule accepts only digits and
++// yields a safe integer.
++export function digitsInteger({ max = Number.MAX_SAFE_INTEGER } = {}) {
++  return (value, field) => {
++    if (value === undefined) return fail(field, 'is required');
++    if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return fail(field, 'must be a non-negative whole number');
++    const n = Number(value);
++    if (!Number.isSafeInteger(n) || n > max) return fail(field, `must be at most ${max}`);
++    return ok(n);
++  };
++}

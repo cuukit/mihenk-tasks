@@ -1,0 +1,9 @@
+id: radix-primitives
+source: { git: https://github.com/radix-ui/primitives.git, license: MIT }
+# pnpm version comes from package.json (packageManager) through corepack; no dependency needs its lifecycle scripts for the tests.
+install: [[sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile --ignore-scripts"]]
+test: [pnpm, vitest, run, packages/react/dismissable-layer]
+gate: [[pnpm, vitest, run, packages/react]]
+protected: ["**/*.test.tsx", "**/*.test.ts", "internal/test-utils/**", "vitest.config.ts", "scripts/setup-tests.ts"]
+install_scripts: false
+timeout_minutes: 15

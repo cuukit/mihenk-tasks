@@ -1,0 +1,15 @@
+id: fe-real-03
+title: "[@mantine/dates] Calendar: ArrowLeft/ArrowRight are not mirrored in RTL"
+fixture: mantine
+base: d75e2ac0315e119762eddde595ed397ae8f9a33e
+set: dev
+tags: { complexity: medium, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: ["npx", "jest", "packages/@mantine/dates/src/components/Calendar", "packages/@mantine/dates/src/components/DatePicker", "packages/@mantine/dates/src/components/MonthPicker", "packages/@mantine/dates/src/components/YearPicker", "packages/@mantine/dates/src/components/MonthLevel", "packages/@mantine/dates/src/components/YearLevel", "packages/@mantine/dates/src/components/DecadeLevel", "packages/@mantine/dates/src/utils", "--testPathIgnorePatterns", "/node_modules/"]
+grade:
+  hidden: ["npx", "jest", "packages/@mantine/dates/src/components/DecadeLevelGroup/DecadeLevelGroup.test.tsx", "packages/@mantine/dates/src/components/MonthLevelGroup/MonthLevelGroup.test.tsx", "packages/@mantine/dates/src/components/YearLevelGroup/YearLevelGroup.test.tsx"]
+gate:
+  - ["npx", "tsc", "--noEmit"]
+  - ["npx", "oxlint", "-c", "oxlint.config.mjs", "packages/@mantine/dates/src"]
+  - ["npx", "jest", "packages/@mantine/dates"]

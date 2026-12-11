@@ -1,0 +1,9 @@
+id: fs-hard-04
+title: SLA countdown depends on the agent's computer clock
+fixture: desk
+set: dev
+tags: { complexity: high, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+unprotected: [web/src/components/SlaIndicator.test.tsx]
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

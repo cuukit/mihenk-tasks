@@ -1,0 +1,28 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/lib/linter/source-code-traverser.js b/lib/linter/source-code-traverser.js
+index bf1fed8..7703446 100644
+--- a/lib/linter/source-code-traverser.js
++++ b/lib/linter/source-code-traverser.js
+@@ -172,11 +172,18 @@ class ESQueryHelper {
+ 		 * to see if the node type has specific selectors,
+ 		 * then gather the "any type" selectors.
+ 		 */
++		const typeMap = isExit
++			? this.exitSelectorsByNodeType
++			: this.enterSelectorsByNodeType;
++		const nodeType = node[this.nodeTypeKey];
++
++		// node type selectors are case-insensitive, so also try the lowercase type
+ 		const selectorsByNodeType =
+-			(isExit
+-				? this.exitSelectorsByNodeType
+-				: this.enterSelectorsByNodeType
+-			).get(node[this.nodeTypeKey]) || emptyArray;
++			typeMap.get(nodeType) ||
++			(typeof nodeType === "string"
++				? typeMap.get(nodeType.toLowerCase())
++				: void 0) ||
++			emptyArray;
+ 		const anyTypeSelectors = isExit
+ 			? this.anyTypeExitSelectors
+ 			: this.anyTypeEnterSelectors;

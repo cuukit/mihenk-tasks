@@ -1,0 +1,154 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/@mantine/dates/src/components/DecadeLevelGroup/DecadeLevelGroup.tsx b/packages/@mantine/dates/src/components/DecadeLevelGroup/DecadeLevelGroup.tsx
+index 67dcc4dc8b..c7e2894778 100644
+--- a/packages/@mantine/dates/src/components/DecadeLevelGroup/DecadeLevelGroup.tsx
++++ b/packages/@mantine/dates/src/components/DecadeLevelGroup/DecadeLevelGroup.tsx
+@@ -1,6 +1,14 @@
+ import dayjs from 'dayjs';
+ import { useRef } from 'react';
+-import { BoxProps, ElementProps, factory, Factory, StylesApiProps, useProps } from '@mantine/core';
++import {
++  BoxProps,
++  ElementProps,
++  factory,
++  Factory,
++  StylesApiProps,
++  useDirection,
++  useProps,
++} from '@mantine/core';
+ import { DateStringValue } from '../../types';
+ import { handleControlKeyDown } from '../../utils';
+ import { DecadeLevel, DecadeLevelSettings, DecadeLevelStylesNames } from '../DecadeLevel';
+@@ -46,6 +54,7 @@ const defaultProps = {
+ 
+ export const DecadeLevelGroup = factory<DecadeLevelGroupFactory>((_props) => {
+   const props = useProps('DecadeLevelGroup', defaultProps, _props);
++  const { dir } = useDirection();
+   const {
+     // DecadeLevel settings
+     decade,
+@@ -113,6 +122,7 @@ export const DecadeLevelGroup = factory<DecadeLevelGroupFactory>((_props) => {
+               cellIndex: payload.cellIndex,
+               event,
+               controlsRef,
++              dir,
+             })
+           }
+           __getControlRef={(rowIndex, cellIndex, node) => {
+diff --git a/packages/@mantine/dates/src/components/MonthLevelGroup/MonthLevelGroup.tsx b/packages/@mantine/dates/src/components/MonthLevelGroup/MonthLevelGroup.tsx
+index 8b577213e1..d1eaf25741 100644
+--- a/packages/@mantine/dates/src/components/MonthLevelGroup/MonthLevelGroup.tsx
++++ b/packages/@mantine/dates/src/components/MonthLevelGroup/MonthLevelGroup.tsx
+@@ -1,6 +1,14 @@
+ import dayjs from 'dayjs';
+ import { useRef } from 'react';
+-import { BoxProps, ElementProps, factory, Factory, StylesApiProps, useProps } from '@mantine/core';
++import {
++  BoxProps,
++  ElementProps,
++  factory,
++  Factory,
++  StylesApiProps,
++  useDirection,
++  useProps,
++} from '@mantine/core';
+ import { DateStringValue } from '../../types';
+ import { handleControlKeyDown } from '../../utils';
+ import { LevelsGroup, LevelsGroupStylesNames } from '../LevelsGroup';
+@@ -52,6 +60,7 @@ const defaultProps = {
+ 
+ export const MonthLevelGroup = factory<MonthLevelGroupFactory>((_props) => {
+   const props = useProps('MonthLevelGroup', defaultProps, _props);
++  const { dir } = useDirection();
+   const {
+     // Month settings
+     month,
+@@ -132,6 +141,7 @@ export const MonthLevelGroup = factory<MonthLevelGroupFactory>((_props) => {
+               cellIndex: payload.cellIndex,
+               event,
+               controlsRef: daysRefs,
++              dir,
+             })
+           }
+           __getDayRef={(rowIndex, cellIndex, node) => {
+diff --git a/packages/@mantine/dates/src/components/YearLevelGroup/YearLevelGroup.tsx b/packages/@mantine/dates/src/components/YearLevelGroup/YearLevelGroup.tsx
+index 4eb17112d4..2021cb5751 100644
+--- a/packages/@mantine/dates/src/components/YearLevelGroup/YearLevelGroup.tsx
++++ b/packages/@mantine/dates/src/components/YearLevelGroup/YearLevelGroup.tsx
+@@ -1,6 +1,14 @@
+ import dayjs from 'dayjs';
+ import { useRef } from 'react';
+-import { BoxProps, ElementProps, factory, Factory, StylesApiProps, useProps } from '@mantine/core';
++import {
++  BoxProps,
++  ElementProps,
++  factory,
++  Factory,
++  StylesApiProps,
++  useDirection,
++  useProps,
++} from '@mantine/core';
+ import { DateStringValue } from '../../types';
+ import { handleControlKeyDown } from '../../utils';
+ import { LevelsGroup, LevelsGroupStylesNames } from '../LevelsGroup';
+@@ -49,6 +57,7 @@ const defaultProps = {
+ 
+ export const YearLevelGroup = factory<YearLevelGroupFactory>((_props) => {
+   const props = useProps('YearLevelGroup', defaultProps, _props);
++  const { dir } = useDirection();
+   const {
+     // YearLevel settings
+     year,
+@@ -121,6 +130,7 @@ export const YearLevelGroup = factory<YearLevelGroupFactory>((_props) => {
+               cellIndex: payload.cellIndex,
+               event,
+               controlsRef,
++              dir,
+             })
+           }
+           __getControlRef={(rowIndex, cellIndex, node) => {
+diff --git a/packages/@mantine/dates/src/utils/handle-control-key-down/handle-control-key-down.ts b/packages/@mantine/dates/src/utils/handle-control-key-down/handle-control-key-down.ts
+index 9319a11656..2776bbe402 100644
+--- a/packages/@mantine/dates/src/utils/handle-control-key-down/handle-control-key-down.ts
++++ b/packages/@mantine/dates/src/utils/handle-control-key-down/handle-control-key-down.ts
+@@ -152,16 +152,16 @@ function focusOnNextFocusableControl({
+   }
+ }
+ 
+-function getDirection(key: KeyboardEvent['key']): Direction {
++function getDirection(key: KeyboardEvent['key'], dir: 'ltr' | 'rtl'): Direction {
+   switch (key) {
+     case 'ArrowDown':
+       return 'down';
+     case 'ArrowUp':
+       return 'up';
+     case 'ArrowRight':
+-      return 'right';
++      return dir === 'rtl' ? 'left' : 'right';
+     case 'ArrowLeft':
+-      return 'left';
++      return dir === 'rtl' ? 'right' : 'left';
+     default:
+       return null!;
+   }
+@@ -177,6 +177,9 @@ interface HandleControlKeyDownInput {
+   rowIndex: number;
+   cellIndex: number;
+   event: React.KeyboardEvent<HTMLButtonElement>;
++
++  /** Text direction, `ArrowLeft` and `ArrowRight` are mirrored in `rtl`, `'ltr'` by default */
++  dir?: 'ltr' | 'rtl';
+ }
+ 
+ export function handleControlKeyDown({
+@@ -185,8 +188,9 @@ export function handleControlKeyDown({
+   rowIndex,
+   cellIndex,
+   event,
++  dir = 'ltr',
+ }: HandleControlKeyDownInput) {
+-  const direction = getDirection(event.key);
++  const direction = getDirection(event.key, dir);
+ 
+   if (direction) {
+     event.preventDefault();

@@ -1,0 +1,56 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-01 wrong-server-only
+diff --git a/server/src/services/labels.ts b/server/src/services/labels.ts
+index 44756a1..43ff8c1 100644
+--- a/server/src/services/labels.ts
++++ b/server/src/services/labels.ts
+@@ -1,14 +1,13 @@
+-const LABEL = /^[a-z0-9-]{1,24}$/;
+-
+-/** Trims labels and drops repeats, keeping the first spelling's position. */
++/**
++ * Trims labels and drops blanks and repeats, keeping the first spelling's position.
++ * The format itself is checked by shared/validation.ts before this runs.
++ */
+ export function normalizeLabels(labels: string[]): string[] {
+   const seen = new Set<string>();
+   const result: string[] = [];
+   for (const raw of labels) {
+     const label = raw.trim();
+-    if (label === '') continue;
+-    if (!LABEL.test(label)) throw new Error(`Invalid label: ${label}`);
+-    if (seen.has(label)) continue;
++    if (label === '' || seen.has(label)) continue;
+     seen.add(label);
+     result.push(label);
+   }
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..0562342 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -31,6 +31,7 @@ export const MESSAGES = {
+   assigneeInactive: 'This person is no longer active and cannot be given tickets.',
+   labels: 'Labels must be a list of strings.',
+   labelsCount: `A ticket can have at most ${LIMITS.labelsMax} labels.`,
++  labelFormat: 'Labels can only use lowercase letters, numbers and dashes, up to 24 characters each.',
+   commentRequired: 'Comment cannot be empty.',
+   commentLength: `Comment must be at most ${LIMITS.commentMax} characters.`,
+   duration: 'Enter the time spent like 1h 30m, 45m or 2h.',
+@@ -42,6 +43,9 @@ export const MESSAGES = {
+ 
+ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+ 
++/** One label, after trimming. Blank entries are dropped rather than refused. */
++export const LABEL_PATTERN = /^[a-z0-9-]{1,24}$/;
++
+ function isRecord(value: unknown): value is Record<string, unknown> {
+   return typeof value === 'object' && value !== null && !Array.isArray(value);
+ }
+@@ -83,6 +87,8 @@ function checkLabels(value: unknown): string | undefined {
+     return MESSAGES.labels;
+   }
+   if (value.length > LIMITS.labelsMax) return MESSAGES.labelsCount;
++  const labels = (value as string[]).map((label) => label.trim()).filter((label) => label !== '');
++  if (labels.some((label) => !LABEL_PATTERN.test(label))) return MESSAGES.labelFormat;
+   return undefined;
+ }
+ 

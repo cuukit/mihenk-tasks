@@ -1,0 +1,8 @@
+id: fe-low-02
+title: Empty state and "Clear filters" on the product list
+fixture: shop-web
+set: dev
+tags: { complexity: low, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

@@ -1,0 +1,17 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/zod/src/v4/core/memoizer.ts b/packages/zod/src/v4/core/memoizer.ts
+index 72a85db..c4a060c 100644
+--- a/packages/zod/src/v4/core/memoizer.ts
++++ b/packages/zod/src/v4/core/memoizer.ts
+@@ -56,7 +56,10 @@ function isRecursive(inst: $ZodType, stack: Set<object>): boolean {
+     // `for...in` skips symbols, so a cycle through a declared symbol key would read as non-recursive
+     if (shape) for (const key of Reflect.ownKeys(shape)) check(shape[key]);
+     for (const key in def) {
+-      const value = def[key];
++      // an accessor can run user code (a default factory), so only read plain data properties
++      const desc = Object.getOwnPropertyDescriptor(def, key);
++      if (!desc || desc.get) continue;
++      const value = desc.value;
+       if (!value || typeof value !== "object") continue;
+       if (value._zod) check(value);
+       else if (Array.isArray(value)) for (const el of value) check(el);

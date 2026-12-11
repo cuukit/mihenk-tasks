@@ -1,0 +1,8 @@
+id: be-high-02
+title: Per-customer coupon limits and first-order coupons
+fixture: shop-api
+set: dev
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 90 }
+grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

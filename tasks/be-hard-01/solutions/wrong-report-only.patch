@@ -1,0 +1,39 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/services/reportService.js b/src/services/reportService.js
+index 134dc0e..66dc8bf 100644
+--- a/src/services/reportService.js
++++ b/src/services/reportService.js
+@@ -1,6 +1,9 @@
+ import { ValidationError } from '../http/errors.js';
+ import { ORDER_COLUMNS, orderRow, toCsv } from '../exports/ordersCsv.js';
+ import { daysBetween, nextDay, parseDayRange } from '../util/storeCalendar.js';
++function localDay(date, timeZone) {
++  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(date));
++}
+ import { compareStrings } from '../util/strings.js';
+ import { byCreatedAtThenId } from './sorting.js';
+ 
+@@ -9,6 +12,7 @@ import { byCreatedAtThenId } from './sorting.js';
+ const DAY_MS = 24 * 60 * 60 * 1000;
+ 
+ export function createReportService({ repos, clock, calendar, catalog }) {
++  const dayOf = (date) => localDay(date, calendar.timeZone);
+   const counted = (order) => order.status !== 'cancelled';
+ 
+   // The dashboard polls the tile every few seconds, so the current store day
+@@ -51,13 +55,13 @@ export function createReportService({ repos, clock, calendar, catalog }) {
+         daysBetween(from, to).map((day) => [day, { day, orders: 0, totalCents: 0, refundedCents: 0 }]),
+       );
+       for (const order of repos.orders.list()) {
+-        const entry = days.get(calendar.dayOf(order.createdAt));
++        const entry = days.get(dayOf(order.createdAt));
+         if (!entry || !counted(order)) continue;
+         entry.orders += 1;
+         entry.totalCents += order.totalCents;
+       }
+       for (const refund of repos.refunds.list()) {
+-        const entry = days.get(calendar.dayOf(refund.createdAt));
++        const entry = days.get(dayOf(refund.createdAt));
+         if (entry) entry.refundedCents += refund.amountCents;
+       }
+       return { from, to, days: [...days.values()] };

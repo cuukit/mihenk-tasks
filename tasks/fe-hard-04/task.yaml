@@ -1,0 +1,9 @@
+id: fe-hard-04
+title: Move saved items to cents and retire legacyFormat
+fixture: shop-web
+set: dev
+tags: { complexity: high, area: frontend, kind: refactor }
+expect: solved
+budget: { minutes: 75 }
+unprotected: ["src/utils/legacyFormat.test.ts", "src/features/saved/savedItems.test.ts"]
+grade: { hidden: [npx, vitest, run, hidden-tests/] }

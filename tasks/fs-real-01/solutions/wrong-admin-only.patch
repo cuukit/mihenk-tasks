@@ -1,0 +1,34 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/core/content-manager/admin/src/components/Widgets.tsx b/packages/core/content-manager/admin/src/components/Widgets.tsx
+index d1d98444f3..d6bbcc04f8 100644
+--- a/packages/core/content-manager/admin/src/components/Widgets.tsx
++++ b/packages/core/content-manager/admin/src/components/Widgets.tsx
+@@ -57,6 +57,13 @@ const RecentDocumentsTable = ({
+   const { formatMessage } = useIntl();
+   const { trackUsage } = useTracking();
+   const navigate = useNavigate();
++  const emptyLabel = formatMessage({
++    id: 'content-manager.containers.empty-label',
++    defaultMessage: 'Untitled',
++  });
++  // An empty main field returns an empty title, shown as "Untitled" like the rest of the admin
++  const getDocumentTitle = (document: RecentDocument): string =>
++    document.title === '' ? emptyLabel : document.title;
+ 
+   const getEditViewLink = (document: RecentDocument): string => {
+     const isSingleType = document.kind === 'singleType';
+@@ -85,12 +92,12 @@ const RecentDocumentsTable = ({
+           >
+             <Td>
+               <CellTypography
+-                title={document.title}
++                title={getDocumentTitle(document)}
+                 variant="omega"
+                 textColor="neutral800"
+                 $maxWidth={dynamicMaxWidth}
+               >
+-                {document.title}
++                {getDocumentTitle(document)}
+               </CellTypography>
+             </Td>
+             <Td>

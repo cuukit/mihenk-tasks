@@ -1,0 +1,313 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index fb9f4f6..0e297eb 100644
+--- a/README.md
++++ b/README.md
+@@ -54,9 +54,8 @@ Storefront routes: `/products`, `/products/:productId`, `/saved`, `/cart`,
+ 
+ ## Money, dates and time
+ 
+-- Amounts are integers in **cents** in the API and in new code. Format them
+-  only at the edge, with `formatMoney` from `utils/money`. Some older screens
+-  still go through the dollar helpers in `utils/legacyFormat.ts`.
++- Amounts are integers in **cents** everywhere (API, state, storage, props).
++  Format them only at the edge, with `formatMoney` from `utils/money`.
+ - Prices are in US dollars. The store's locale is `en-US` and its time zone is
+   UTC; dates are shown in the store's time zone, not the browser's.
+ 
+diff --git a/src/features/orders/OrderHistoryPage.tsx b/src/features/orders/OrderHistoryPage.tsx
+index cc7a1f8..b342b85 100644
+--- a/src/features/orders/OrderHistoryPage.tsx
++++ b/src/features/orders/OrderHistoryPage.tsx
+@@ -12,7 +12,7 @@ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { useClock } from '../../app/ClockContext';
+ import { daysBetween, formatDate } from '../../utils/dates';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { formatMoney } from '../../utils/money';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useRecentOrders } from './recentOrders';
+@@ -94,7 +94,7 @@ export function OrderHistoryPage() {
+     { key: 'number', header: 'Order', cell: (o) => <Link to={`/orders/${o.id}`}>#{o.number}</Link> },
+     { key: 'placed', header: 'Placed', cell: (o) => formatDate(o.placedAt) },
+     { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
+-    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatPrice(toDollars(o.total)) },
++    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatMoney(o.total) },
+     { key: 'status', header: 'Status', cell: (o) => STATUS_LABELS[o.status] },
+     {
+       key: 'returns',
+diff --git a/src/features/saved/SaveForLaterButton.tsx b/src/features/saved/SaveForLaterButton.tsx
+index 3eee683..fa624a2 100644
+--- a/src/features/saved/SaveForLaterButton.tsx
++++ b/src/features/saved/SaveForLaterButton.tsx
+@@ -1,7 +1,6 @@
+ import type { Product } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Button } from '../../components/Button';
+-import { toDollars } from '../../utils/legacyFormat';
+ import { useSavedItems } from './SavedItemsContext';
+ 
+ export function SaveForLaterButton({ product }: { product: Product }) {
+@@ -16,7 +15,7 @@ export function SaveForLaterButton({ product }: { product: Product }) {
+           remove(product.id);
+         } else {
+           save({ productId: product.id, name: product.name, price: product.price });
+-          track({ name: 'product_saved', productId: product.id, price: toDollars(product.price) });
++          track({ name: 'product_saved', productId: product.id, price: product.price / 100 });
+         }
+       }}
+     >
+diff --git a/src/features/saved/SavedItemsContext.tsx b/src/features/saved/SavedItemsContext.tsx
+index df923fd..5ca6745 100644
+--- a/src/features/saved/SavedItemsContext.tsx
++++ b/src/features/saved/SavedItemsContext.tsx
+@@ -1,7 +1,7 @@
+ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+ import { useClock } from '../../app/ClockContext';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+-import { SAVED_STORAGE_KEY, toSavedItem, type Saveable, type SavedItem } from './savedItems';
++import { readLegacySaved, SAVED_STORAGE_KEY, toSavedItem, type Saveable, type SavedItem } from './savedItems';
+ 
+ interface SavedItemsValue {
+   items: SavedItem[];
+@@ -14,7 +14,8 @@ const SavedItemsContext = createContext<SavedItemsValue | null>(null);
+ 
+ export function SavedItemsProvider({ children }: { children: ReactNode }) {
+   const now = useClock();
+-  const [items, setItems] = useLocalStorage<SavedItem[]>(SAVED_STORAGE_KEY, []);
++  // A device that only has the old dollar-based list starts from that, converted.
++  const [items, setItems] = useLocalStorage<SavedItem[]>(SAVED_STORAGE_KEY, () => readLegacySaved(window.localStorage) ?? []);
+ 
+   const save = useCallback(
+     (item: Saveable) =>
+diff --git a/src/features/saved/SavedPage.tsx b/src/features/saved/SavedPage.tsx
+index 83d1291..1ae9ab6 100644
+--- a/src/features/saved/SavedPage.tsx
++++ b/src/features/saved/SavedPage.tsx
+@@ -6,7 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { useToast } from '../../components/Toast';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { formatPrice, toDollars } from '../../utils/legacyFormat';
++import { formatMoney } from '../../utils/money';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useCatalog } from '../products/CatalogContext';
+@@ -56,10 +56,10 @@ export function SavedPage() {
+                 <Link to={`/products/${item.productId}`} className="saved-item__name">
+                   {item.name}
+                 </Link>
+-                <span className="saved-item__price">{formatPrice(product ? toDollars(product.price) : item.price)}</span>
++                <span className="saved-item__price">{formatMoney(product ? product.price : item.price)}</span>
+                 {drop && (
+                   <span className="saved-item__drop">
+-                    <Badge tone="success">Price dropped</Badge> Was {formatPrice(drop.was)}
++                    <Badge tone="success">Price dropped</Badge> Was {formatMoney(drop.was)}
+                   </span>
+                 )}
+                 {unavailable && <span className="muted">{product ? 'Out of stock' : 'No longer available'}</span>}
+@@ -84,7 +84,7 @@ export function SavedPage() {
+       </ul>
+       {loaded && (
+         <p className="saved-page__total">
+-          {pluralize(items.length, 'item')}, {formatPrice(savedTotal(items, (id) => current(id)?.price))} at today’s
++          {pluralize(items.length, 'item')}, {formatMoney(savedTotal(items, (id) => current(id)?.price))} at today’s
+           prices.
+         </p>
+       )}
+diff --git a/src/features/saved/savedItems.test.ts b/src/features/saved/savedItems.test.ts
+index c2a5f63..7949a8f 100644
+--- a/src/features/saved/savedItems.test.ts
++++ b/src/features/saved/savedItems.test.ts
+@@ -1,16 +1,16 @@
+ import { describe, expect, it } from 'vitest';
+-import { priceDrop, savedTotal, toSavedItem, type SavedItem } from './savedItems';
++import { fromLegacy, priceDrop, readLegacySaved, savedTotal, toSavedItem, type SavedItem } from './savedItems';
+ 
+ const item = (overrides: Partial<SavedItem> = {}): SavedItem => ({
+   productId: 'p-1',
+   name: 'Mug',
+-  price: 18,
++  price: 1800,
+   savedAt: '2026-03-01T10:00:00.000Z',
+   ...overrides,
+ });
+ 
+ describe('toSavedItem', () => {
+-  it('keeps the price it was saved at', () => {
++  it('keeps the price it was saved at, in cents', () => {
+     expect(toSavedItem({ productId: 'p-1', name: 'Mug', price: 1800 }, new Date('2026-03-01T10:00:00.000Z'))).toEqual(
+       item(),
+     );
+@@ -19,18 +19,31 @@ describe('toSavedItem', () => {
+ 
+ describe('priceDrop', () => {
+   it('reports a lower price', () => {
+-    expect(priceDrop(item({ price: 18 }), 1500)).toEqual({ was: 18, now: 15 });
++    expect(priceDrop(item({ price: 1800 }), 1500)).toEqual({ was: 1800, now: 1500 });
+   });
+ 
+   it('says nothing when the price is the same or higher', () => {
+-    expect(priceDrop(item({ price: 18 }), 1800)).toBeNull();
+-    expect(priceDrop(item({ price: 18 }), 2000)).toBeNull();
++    expect(priceDrop(item({ price: 1800 }), 1800)).toBeNull();
++    expect(priceDrop(item({ price: 1800 }), 2000)).toBeNull();
+   });
+ });
+ 
+ describe('savedTotal', () => {
+   it('adds today’s prices and falls back to the saved one', () => {
+-    const items = [item({ productId: 'a', price: 10 }), item({ productId: 'b', price: 5.5 })];
+-    expect(savedTotal(items, (id) => (id === 'a' ? 900 : undefined))).toBe(14.5);
++    const items = [item({ productId: 'a', price: 1000 }), item({ productId: 'b', price: 550 })];
++    expect(savedTotal(items, (id) => (id === 'a' ? 900 : undefined))).toBe(1450);
++  });
++});
++
++describe('lists saved in dollars (v1)', () => {
++  it('turns dollars into cents without losing a cent', () => {
++    expect(fromLegacy([item({ price: 19.99 }), item({ price: 1.15 }), item({ price: 18 })]).map((i) => i.price)).toEqual([
++      1999, 115, 1800,
++    ]);
++  });
++
++  it('reads nothing when there is no old list or it is unreadable', () => {
++    expect(readLegacySaved({ getItem: () => null })).toBeNull();
++    expect(readLegacySaved({ getItem: () => '{oops' })).toBeNull();
+   });
+ });
+diff --git a/src/features/saved/savedItems.ts b/src/features/saved/savedItems.ts
+index e9e8b28..424ab35 100644
+--- a/src/features/saved/savedItems.ts
++++ b/src/features/saved/savedItems.ts
+@@ -1,16 +1,17 @@
+-import { toDollars } from '../../utils/legacyFormat';
+-
+ /** One entry in the "Saved for later" list, as stored on the device. */
+ export interface SavedItem {
+   productId: string;
+   name: string;
+-  /** Price in dollars when it was saved; compared with today's price. */
++  /** Price in cents when it was saved; compared with today's price. */
+   price: number;
+   /** ISO 8601 timestamp. */
+   savedAt: string;
+ }
+ 
+-export const SAVED_STORAGE_KEY = 'shop-web:saved:v1';
++export const SAVED_STORAGE_KEY = 'shop-web:saved:v2';
++
++/** Before v2 the list stored prices in dollars. Devices may still hold it. */
++export const LEGACY_SAVED_STORAGE_KEY = 'shop-web:saved:v1';
+ 
+ /** What callers hand in: the API's shape, price in cents. */
+ export interface Saveable {
+@@ -20,19 +21,32 @@ export interface Saveable {
+ }
+ 
+ export function toSavedItem(item: Saveable, savedAt: Date): SavedItem {
+-  return { productId: item.productId, name: item.name, price: toDollars(item.price), savedAt: savedAt.toISOString() };
++  return { productId: item.productId, name: item.name, price: item.price, savedAt: savedAt.toISOString() };
++}
++
++/** A v1 list (dollars) in today's shape. Rounds, because 19.99 * 100 is 1998.9999999999998. */
++export function fromLegacy(items: SavedItem[]): SavedItem[] {
++  return items.map((item) => ({ ...item, price: Math.round(item.price * 100) }));
++}
++
++/** Reads a list saved by an older version of the shop, if the device has one. */
++export function readLegacySaved(storage: Pick<Storage, 'getItem'>): SavedItem[] | null {
++  try {
++    const raw = storage.getItem(LEGACY_SAVED_STORAGE_KEY);
++    if (raw === null) return null;
++    const parsed: unknown = JSON.parse(raw);
++    return Array.isArray(parsed) ? fromLegacy(parsed as SavedItem[]) : null;
++  } catch {
++    return null;
++  }
+ }
+ 
+-/** The saved price and today's, in dollars, when the price went down since saving. */
++/** The saved price and today's, in cents, when the price went down since saving. */
+ export function priceDrop(saved: SavedItem, currentCents: number): { was: number; now: number } | null {
+-  const now = toDollars(currentCents);
+-  return now < saved.price ? { was: saved.price, now } : null;
++  return currentCents < saved.price ? { was: saved.price, now: currentCents } : null;
+ }
+ 
+-/** Total of the list at today's prices; items no longer sold count at their saved price. */
++/** Total of the list at today's prices, in cents; items no longer sold count at their saved price. */
+ export function savedTotal(items: SavedItem[], currentCents: (productId: string) => number | undefined): number {
+-  return items.reduce((sum, item) => {
+-    const current = currentCents(item.productId);
+-    return sum + (current === undefined ? item.price : toDollars(current));
+-  }, 0);
++  return items.reduce((sum, item) => sum + (currentCents(item.productId) ?? item.price), 0);
+ }
+diff --git a/src/hooks/useLocalStorage.ts b/src/hooks/useLocalStorage.ts
+index a4aa053..cb0ec99 100644
+--- a/src/hooks/useLocalStorage.ts
++++ b/src/hooks/useLocalStorage.ts
+@@ -4,13 +4,14 @@ import { useEffect, useState } from 'react';
+  * State mirrored to localStorage under `key`. Falls back to `initial` when the
+  * stored value is missing or not valid JSON (an old format, a manual edit).
+  */
+-export function useLocalStorage<T>(key: string, initial: T) {
++export function useLocalStorage<T>(key: string, initial: T | (() => T)) {
+   const [value, setValue] = useState<T>(() => {
++    const fallback = () => (typeof initial === 'function' ? (initial as () => T)() : initial);
+     try {
+       const raw = window.localStorage.getItem(key);
+-      return raw === null ? initial : (JSON.parse(raw) as T);
++      return raw === null ? fallback() : (JSON.parse(raw) as T);
+     } catch {
+-      return initial;
++      return fallback();
+     }
+   });
+ 
+diff --git a/src/utils/legacyFormat.test.ts b/src/utils/legacyFormat.test.ts
+deleted file mode 100644
+index 7223163..0000000
+--- a/src/utils/legacyFormat.test.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-import { describe, expect, it } from 'vitest';
+-import { formatPrice, toDollars } from './legacyFormat';
+-
+-describe('formatPrice', () => {
+-  it('writes dollars with two decimals and thousands separators', () => {
+-    expect(formatPrice(12.5)).toBe('$12.50');
+-    expect(formatPrice(1234.5)).toBe('$1,234.50');
+-    expect(formatPrice(0)).toBe('$0.00');
+-  });
+-});
+-
+-describe('toDollars', () => {
+-  it('divides cents by a hundred', () => {
+-    expect(toDollars(2999)).toBe(29.99);
+-  });
+-});
+diff --git a/src/utils/legacyFormat.ts b/src/utils/legacyFormat.ts
+deleted file mode 100644
+index 72d3d97..0000000
+--- a/src/utils/legacyFormat.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-/**
+- * Dollar-based helpers from before shop-api moved to cents (v2). Still used by
+- * the saved-items list, its analytics event and the order history; new code formats cents with
+- * `formatMoney` from `utils/money`.
+- */
+-
+-/** 1234.5 → "$1,234.50". */
+-export function formatPrice(dollars: number): string {
+-  const [whole, fraction] = dollars.toFixed(2).split('.');
+-  return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fraction}`;
+-}
+-
+-/** Cents from the API → dollars for the helpers above. */
+-export function toDollars(cents: number): number {
+-  return cents / 100;
+-}

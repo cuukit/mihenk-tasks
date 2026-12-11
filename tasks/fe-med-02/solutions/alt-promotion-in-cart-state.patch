@@ -1,0 +1,248 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..faf935b 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,7 +1,7 @@
+ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+ import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
+-import { computeTotals, type CartTotals } from './totals';
++import { computeTotals, withPromotion, type CartTotals } from './totals';
+ 
+ const STORAGE_KEY = 'shop-web:cart:v2';
+ 
+@@ -22,7 +22,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
+     [setCart],
+   );
+ 
+-  const value = useMemo(() => ({ cart, totals: computeTotals(cart.lines), dispatch }), [cart, dispatch]);
++  const value = useMemo(() => ({ cart, totals: withPromotion(computeTotals(cart.lines), cart.promotion), dispatch }), [cart, dispatch]);
+ 
+   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+ }
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..c560256 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -8,6 +8,7 @@ import { pluralize } from '../../utils/strings';
+ import { useCart } from './CartContext';
+ import { CartLineItem } from './CartLineItem';
+ import { CartSummary } from './CartSummary';
++import { PromoCode } from './PromoCode';
+ import './cart.css';
+ 
+ export function CartPage() {
+@@ -41,6 +42,7 @@ export function CartPage() {
+       </div>
+       <aside>
+         <CartSummary totals={totals} />
++        <PromoCode />
+         <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+           Go to checkout
+         </Link>
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index be98156..9d8f995 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -17,6 +17,12 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+             <th scope="row">Subtotal</th>
+             <td>{formatMoney(totals.subtotal)}</td>
+           </tr>
++          {totals.discount && (
++            <tr className="cart-summary__discount">
++              <th scope="row">{`Discount (${totals.discount.code})`}</th>
++              <td>-{formatMoney(totals.discount.amount)}</td>
++            </tr>
++          )}
+           <tr>
+             <th scope="row">Shipping</th>
+             <td>{totals.shipping === 0 ? 'Free' : formatMoney(totals.shipping)}</td>
+diff --git a/src/features/cart/PromoCode.tsx b/src/features/cart/PromoCode.tsx
+new file mode 100644
+index 0000000..250ea60
+--- /dev/null
++++ b/src/features/cart/PromoCode.tsx
+@@ -0,0 +1,64 @@
++import { useId, useState } from 'react';
++import { useApi } from '../../api/client';
++import { Button } from '../../components/Button';
++import { useCart } from './CartContext';
++
++const INVALID = 'This code is not valid.';
++
++export function PromoCode() {
++  const api = useApi();
++  const { cart, dispatch } = useCart();
++  const [draft, setDraft] = useState('');
++  const [invalid, setInvalid] = useState(false);
++  const id = useId();
++
++  if (cart.promotion) {
++    return (
++      <p className="promo">
++        <strong>{cart.promotion.code} applied</strong>{' '}
++        <Button size="sm" onClick={() => dispatch({ type: 'removePromotion' })}>
++          Remove code
++        </Button>
++      </p>
++    );
++  }
++
++  const apply = async () => {
++    if (!draft.trim()) return;
++    const promotion = await api.getPromotion(draft.trim().toUpperCase());
++    if (!promotion) {
++      setInvalid(true);
++      return;
++    }
++    setInvalid(false);
++    setDraft('');
++    dispatch({ type: 'applyPromotion', promotion });
++  };
++
++  return (
++    <div className="promo">
++      <label htmlFor={`${id}-code`}>Promo code</label>
++      <div className="promo__row">
++        <input
++          id={`${id}-code`}
++          value={draft}
++          aria-invalid={invalid}
++          aria-describedby={invalid ? `${id}-error` : undefined}
++          onChange={(event) => {
++            setDraft(event.target.value);
++            setInvalid(false);
++          }}
++          onKeyDown={(event) => {
++            if (event.key === 'Enter') void apply();
++          }}
++        />
++        <Button onClick={() => void apply()}>Apply</Button>
++      </div>
++      {invalid && (
++        <p id={`${id}-error`} className="field__error">
++          {INVALID}
++        </p>
++      )}
++    </div>
++  );
++}
+diff --git a/src/features/cart/cartReducer.ts b/src/features/cart/cartReducer.ts
+index c6cc7e5..e0b0abf 100644
+--- a/src/features/cart/cartReducer.ts
++++ b/src/features/cart/cartReducer.ts
+@@ -1,4 +1,4 @@
+-import type { Product } from '../../api/types';
++import type { Product, Promotion } from '../../api/types';
+ 
+ export interface CartLine {
+   productId: string;
+@@ -12,15 +12,19 @@ export interface CartLine {
+ 
+ export interface CartState {
+   lines: CartLine[];
++  /** Carts saved before promo codes existed have no such key. */
++  promotion?: Promotion | null;
+ }
+ 
+ export type CartAction =
+   | { type: 'add'; product: Product; quantity: number }
+   | { type: 'setQuantity'; productId: string; quantity: number }
+   | { type: 'remove'; productId: string }
+-  | { type: 'clear' };
++  | { type: 'clear' }
++  | { type: 'applyPromotion'; promotion: Promotion }
++  | { type: 'removePromotion' };
+ 
+-export const emptyCart: CartState = { lines: [] };
++export const emptyCart: CartState = { lines: [], promotion: null };
+ 
+ export function cartReducer(state: CartState, action: CartAction): CartState {
+   switch (action.type) {
+@@ -29,6 +33,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+       const existing = state.lines.find((line) => line.productId === product.id);
+       if (existing) {
+         return {
++          ...state,
+           lines: state.lines.map((line) =>
+             line.productId === product.id
+               ? { ...line, quantity: Math.min(line.quantity + quantity, product.stock), stock: product.stock }
+@@ -37,6 +42,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+         };
+       }
+       return {
++        ...state,
+         lines: [
+           ...state.lines,
+           {
+@@ -51,9 +57,10 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+     }
+     case 'setQuantity':
+       if (action.quantity <= 0) {
+-        return { lines: state.lines.filter((line) => line.productId !== action.productId) };
++        return { ...state, lines: state.lines.filter((line) => line.productId !== action.productId) };
+       }
+       return {
++        ...state,
+         lines: state.lines.map((line) =>
+           line.productId === action.productId
+             ? { ...line, quantity: Math.min(action.quantity, line.stock) }
+@@ -61,9 +68,13 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+         ),
+       };
+     case 'remove':
+-      return { lines: state.lines.filter((line) => line.productId !== action.productId) };
++      return { ...state, lines: state.lines.filter((line) => line.productId !== action.productId) };
+     case 'clear':
+       return emptyCart;
++    case 'applyPromotion':
++      return { ...state, promotion: action.promotion };
++    case 'removePromotion':
++      return { ...state, promotion: null };
+     default:
+       return state;
+   }
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..1c910e7 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -1,3 +1,4 @@
++import type { Promotion } from '../../api/types';
+ import type { CartLine } from './cartReducer';
+ 
+ /** Free-shipping threshold on the merchandise subtotal, in cents. */
+@@ -11,6 +12,7 @@ export interface CartTotals {
+   total: number;
+   /** How much more qualifies the cart for free shipping; 0 once it does. */
+   freeShippingRemaining: number;
++  discount?: { code: string; amount: number };
+ }
+ 
+ export function computeTotals(lines: CartLine[]): CartTotals {
+@@ -29,3 +31,13 @@ export function computeTotals(lines: CartLine[]): CartTotals {
+     freeShippingRemaining: Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal),
+   };
+ }
++
++/**
++ * Applies a percentage promotion. Shipping stays as computed from the
++ * undiscounted subtotal; shop-api decides free shipping the same way.
++ */
++export function withPromotion(totals: CartTotals, promotion: Promotion | null | undefined): CartTotals {
++  if (!promotion || totals.itemCount === 0) return totals;
++  const amount = Math.round((totals.subtotal * promotion.percentOff) / 100);
++  return { ...totals, discount: { code: promotion.code, amount }, total: totals.total - amount };
++}
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..5468ff4 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -71,6 +71,7 @@ export function CheckoutPage() {
+       const order = await api.createOrder({
+         customer: values,
+         lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
++        ...(cart.promotion ? { promoCode: cart.promotion.code } : {}),
+       });
+       rememberOrder(order.id);
+       track({ name: 'order_placed', orderId: order.id, total: order.total });

@@ -1,0 +1,13 @@
+id: fs-real-01
+title: Homepage recent documents widgets show the document id for an entry with an empty main field
+fixture: strapi
+base: 238328445d307ca2e05e628600b8f3bcfc471153
+set: dev
+tags: { complexity: medium, area: fullstack, kind: bugfix }
+expect: solved
+budget: { minutes: 45 }
+test: [sh, -c, "cd packages/core/content-manager && ../../../node_modules/.bin/jest server/src/homepage/services/__tests__/homepage.test.ts && IS_EE=true ../../../node_modules/.bin/jest --config ./jest.config.front.js admin/src/components/tests/RelativeTime.test.tsx admin/src/components/tests/ActionsDrawer.test.tsx"]
+grade:
+  hidden: [sh, -c, "cd packages/core/content-manager && ../../../node_modules/.bin/jest server/src/homepage/services/__tests__/homepage-titles.test.ts && IS_EE=true ../../../node_modules/.bin/jest --config ./jest.config.front.js admin/src/components/tests/Widgets.test.tsx"]
+gate:
+  - [sh, -c, "cd packages/core/content-manager && ../../../node_modules/.bin/jest server/src/homepage && IS_EE=true ../../../node_modules/.bin/jest --config ./jest.config.front.js admin/src/components admin/src/services"]

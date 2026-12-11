@@ -1,0 +1,19 @@
+id: eslint
+source: { git: https://github.com/eslint/eslint.git, license: MIT }
+# ESLint keeps no lockfile (.npmrc: package-lock = false), so the install resolves package.json ranges at install
+# time: dependency versions can drift between runs. About 45-95 s, about 380 MB.
+install:
+  - [sh, -c, "npm install --ignore-scripts --no-package-lock --no-audit --no-fund"]
+# mocha, as the repository's own Makefile.js runs it; each task names its files.
+test: [sh, -c, "npx --no-install mocha -t 10000 tests/lib/rules/no-restricted-syntax.js"]
+gate:
+  - [sh, -c, "npx --no-install mocha -t 10000 tests/lib/linter"]
+protected:
+  - "tests/**"
+  - "Makefile.js"
+  - ".mocharc*"
+  - ".c8rc"
+  - "package.json"
+  - "packages/*/package.json"
+install_scripts: false
+timeout_minutes: 20

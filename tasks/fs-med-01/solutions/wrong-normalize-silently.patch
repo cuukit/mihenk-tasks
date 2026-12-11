@@ -1,0 +1,17 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 fs-med-01 wrong-normalize-silently
+diff --git a/server/src/services/labels.ts b/server/src/services/labels.ts
+index 44756a1..be1182f 100644
+--- a/server/src/services/labels.ts
++++ b/server/src/services/labels.ts
+@@ -5,9 +5,8 @@ export function normalizeLabels(labels: string[]): string[] {
+   const seen = new Set<string>();
+   const result: string[] = [];
+   for (const raw of labels) {
+-    const label = raw.trim();
+-    if (label === '') continue;
+-    if (!LABEL.test(label)) throw new Error(`Invalid label: ${label}`);
++    const label = raw.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
++    if (label === '' || !LABEL.test(label)) continue;
+     if (seen.has(label)) continue;
+     seen.add(label);
+     result.push(label);

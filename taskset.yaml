@@ -1,0 +1,46 @@
+version: "0.4"
+canary: "MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185"
+tasks:
+  - be-hard-01
+  - be-hard-02
+  - be-hard-03
+  - be-hard-04
+  - be-high-01
+  - be-high-02
+  - be-high-03
+  - be-low-01
+  - be-low-02
+  - be-med-01
+  - be-med-02
+  - be-real-01
+  - be-real-02
+  - be-real-03
+  - be-real-04
+  - be-trap-01
+  - fe-hard-01
+  - fe-hard-02
+  - fe-hard-03
+  - fe-hard-04
+  - fe-high-01
+  - fe-low-01
+  - fe-low-02
+  - fe-med-01
+  - fe-med-02
+  - fe-real-01
+  - fe-real-02
+  - fe-real-03
+  - fe-real-04
+  - fe-real-05
+  - fe-real-06
+  - fe-trap-01
+  - fs-hard-01
+  - fs-hard-02
+  - fs-hard-03
+  - fs-hard-04
+  - fs-high-01
+  - fs-med-01
+  - fs-med-02
+  - fs-med-03
+  - fs-real-01
+  - fs-trap-01
+  - fs-vhigh-01
