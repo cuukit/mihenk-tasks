@@ -1,0 +1,14 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/services/productService.js b/src/services/productService.js
+index 27ab402..b648a63 100644
+--- a/src/services/productService.js
++++ b/src/services/productService.js
+@@ -18,7 +18,7 @@ export function createProductService({ repos, clock }) {
+     list({ q } = {}, pagination) {
+       let products = repos.products.list().filter((p) => p.active);
+       if (q !== undefined && q !== '') {
+-        products = products.filter((p) => p.name.includes(q));
++        products = products.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()));
+       }
+       products.sort(byNameThenId);
+       return paginate(products, pagination);

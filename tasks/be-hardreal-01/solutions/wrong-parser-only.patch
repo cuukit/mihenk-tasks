@@ -1,0 +1,74 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/language/parser.ts b/src/language/parser.ts
+index 0902448..958f9c7 100644
+--- a/src/language/parser.ts
++++ b/src/language/parser.ts
+@@ -118,6 +118,22 @@ export interface ParseOptions {
+    */
+   experimentalFragmentArguments?: boolean | undefined;
+ 
++  /**
++   * If enabled (the default), the parser accepts selection sets that contain
++   * no selections, changing the grammar from `SelectionSet : { Selection+ }`
++   * to `SelectionSet : { Selection* }`.
++   *
++   * See https://github.com/graphql/graphql-spec/pull/1227
++   * @example
++   * ```graphql prettier-ignore
++   * {
++   *   viewer { }
++   * }
++   * ```
++   * @deprecated empty selection sets are now always allowed;
++   */
++  allowEmptySelectionSets?: boolean | undefined;
++
+   /**
+    * Internal parser hook for GraphQL.js entry points that need to parse a
+    * restricted grammar with an alternate lexer.
+@@ -578,16 +594,24 @@ export class Parser {
+    * SelectionSet : { Selection+ }
+    * ```
+    *
++   * With `allowEmptySelectionSets` enabled (the default):
++   *
++   * ```
++   * SelectionSet : { Selection* }
++   * ```
++   *
++   * `allowEmptySelectionSets` is deprecated and will be removed in v18, at
++   * which point this will be the only grammar.
++   *
+    * @internal
+    */
+   parseSelectionSet(): SelectionSetNode {
+     return this.node<SelectionSetNode>(this._lexer.token, {
+       kind: Kind.SELECTION_SET,
+-      selections: this.many(
+-        TokenKind.BRACE_L,
+-        this.parseSelection,
+-        TokenKind.BRACE_R,
+-      ),
++      selections:
++        this._options.allowEmptySelectionSets === false
++          ? this.many(TokenKind.BRACE_L, this.parseSelection, TokenKind.BRACE_R)
++          : this.any(TokenKind.BRACE_L, this.parseSelection, TokenKind.BRACE_R),
+     });
+   }
+ 
+diff --git a/src/language/printer.ts b/src/language/printer.ts
+index 758fe64..305f74e 100644
+--- a/src/language/printer.ts
++++ b/src/language/printer.ts
+@@ -70,7 +70,10 @@ const printDocASTReducer: ASTReducer<string> = {
+       wrap(' = ', defaultValue) +
+       wrap(' ', join(directives, ' ')),
+   },
+-  SelectionSet: { leave: ({ selections }) => block(selections) },
++  SelectionSet: {
++    leave: ({ selections }) =>
++      selections.length === 0 ? '{}' : block(selections),
++  },
+ 
+   Field: {
+     leave({ alias, name, arguments: args, directives, selectionSet }) {

@@ -1,0 +1,58 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index b6befe4..518ba43 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -10,7 +10,7 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | Method and path | Who | What |
+ | --- | --- | --- |
+ | `GET /health` | anyone | liveness |
+-| `GET /products?q=` | storefront | active products, paginated (`page`, `limit`) |
++| `GET /products?q=&inStock=` | storefront | active products, paginated (`page`, `limit`); `q` matches name or SKU, any case; `inStock=true` only what is available |
+ | `GET /products/:id` | storefront | one product |
+ | `POST /products` | admin | create (`sku`, `name`, `priceCents`, `initialStock`) |
+ | `PATCH /products/:id` | admin | rename, reprice, (de)activate |
+diff --git a/src/routes/products.js b/src/routes/products.js
+index 9c7f0d1..8a8a72d 100644
+--- a/src/routes/products.js
++++ b/src/routes/products.js
+@@ -4,7 +4,8 @@ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ export function registerProductRoutes(router, { services, config }) {
+   router.get('/products', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+-    return { body: services.products.list({ q: query.q }, pagination) };
++    const filters = { q: query.q, inStock: query.inStock === 'true' };
++    return { body: services.products.list(filters, pagination) };
+   });
+ 
+   router.get('/products/:id', { roles: STOREFRONT }, ({ params }) => ({
+diff --git a/src/services/productService.js b/src/services/productService.js
+index 27ab402..e11c3f2 100644
+--- a/src/services/productService.js
++++ b/src/services/productService.js
+@@ -14,11 +14,21 @@ export function createProductService({ repos, clock }) {
+   return {
+     get,
+ 
+-    // Active products only; `q` narrows by name.
+-    list({ q } = {}, pagination) {
++    // Active products only. `q` matches part of the name or the SKU, whatever
++    // the case; `inStock` keeps what can be ordered right now.
++    list({ q, inStock = false } = {}, pagination) {
+       let products = repos.products.list().filter((p) => p.active);
+-      if (q !== undefined && q !== '') {
+-        products = products.filter((p) => p.name.includes(q));
++      const needle = (q ?? '').trim().toLowerCase();
++      if (needle !== '') {
++        products = products.filter(
++          (p) => p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle),
++        );
++      }
++      if (inStock) {
++        products = products.filter((p) => {
++          const stock = repos.stock.getOrEmpty(p.id);
++          return stock.onHand - stock.reserved > 0;
++        });
+       }
+       products.sort(byNameThenId);
+       return paginate(products, pagination);

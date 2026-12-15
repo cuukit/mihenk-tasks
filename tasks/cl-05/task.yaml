@@ -1,0 +1,28 @@
+id: cl-05
+title: Make Manage orders workable for the warehouse team
+fixture: shop-web
+set: dev
+tags: { complexity: low, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [npx, vitest, run, items/] }
+items:
+  - id: i1
+    title: "search by order number or customer name"
+    tests: ["hidden/items/i1.test.tsx"]
+  - id: i2
+    title: "status filter kept in ?status="
+    tests: ["hidden/items/i2.test.tsx"]
+  - id: i3
+    title: "count of listed orders"
+    tests: ["hidden/items/i3.test.tsx"]
+  - id: i4
+    title: "cancel a placed order after confirming"
+    tests: ["hidden/items/i4.test.tsx"]
+  - id: i5
+    title: "Late badge after 48 hours"
+    tests: ["hidden/items/i5.test.tsx"]
+  - id: i6
+    title: "country code for customers outside the US"
+    tests: ["hidden/items/i6.test.tsx"]
+support: ["hidden/items/support.tsx"]

@@ -1,0 +1,68 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index 0b5e24a..b6befe4 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -65,7 +65,9 @@ never returned.
+ 
+ `GET /exports/orders.csv`: CSV with a header row, CRLF line ends, one row per
+ order. Amounts are decimals (`12.34`). Finance maps columns by header.
++`refunded` is what has been refunded on the order so far (`0.00` if nothing)
++and `net` is `total` minus `refunded`.
+ Cancelled orders are left out unless the query says `includeCancelled=true`.
+ 
+ Columns: `order_id`, `created_at`, `status`, `customer_email`, `items`,
+-`subtotal`, `total`, `shipping`, `tax`.
++`subtotal`, `total`, `shipping`, `tax`, `refunded`, `net`.
+diff --git a/src/exports/ordersCsv.js b/src/exports/ordersCsv.js
+index 0df12dc..6276d8a 100644
+--- a/src/exports/ordersCsv.js
++++ b/src/exports/ordersCsv.js
+@@ -2,7 +2,8 @@ import { decimal } from '../util/money.js';
+ 
+ // The finance export: one row per order. Amounts are plain decimals so
+ // spreadsheets read them as numbers. Finance's import maps columns by their
+-// header, so a column may be added anywhere but never renamed.
++// header, so a column may be added anywhere but never renamed. A column's
++// value gets the order and the export's context (see ordersToCsv).
+ export const COLUMNS = [
+   { header: 'order_id', value: (order) => order.id },
+   { header: 'created_at', value: (order) => order.createdAt },
+@@ -13,6 +14,8 @@ export const COLUMNS = [
+   { header: 'total', value: (order) => decimal(order.totalCents) },
+   { header: 'shipping', value: (order) => decimal(order.shippingCents) },
+   { header: 'tax', value: (order) => decimal(order.taxCents) },
++  { header: 'refunded', value: (order, context) => decimal(context.refundedCents(order)) },
++  { header: 'net', value: (order, context) => decimal(order.totalCents - context.refundedCents(order)) },
+ ];
+ 
+ export function csvField(value) {
+@@ -24,8 +27,9 @@ export function toCsv(rows) {
+   return `${rows.map((row) => row.map(csvField).join(',')).join('\r\n')}\r\n`;
+ }
+ 
+-export function ordersToCsv(orders) {
++// context.refundedCents(order): the total refunded on that order so far.
++export function ordersToCsv(orders, context) {
+   const header = COLUMNS.map((column) => column.header);
+-  const rows = orders.map((order) => COLUMNS.map((column) => column.value(order)));
++  const rows = orders.map((order) => COLUMNS.map((column) => column.value(order, context)));
+   return toCsv([header, ...rows]);
+ }
+diff --git a/src/services/exportService.js b/src/services/exportService.js
+index e051890..ba016c3 100644
+--- a/src/services/exportService.js
++++ b/src/services/exportService.js
+@@ -10,7 +10,11 @@ export function createExportService({ repos }) {
+         .list()
+         .filter((order) => includeCancelled || order.status !== 'cancelled')
+         .sort(byCreatedAtThenId);
+-      return ordersToCsv(orders);
++      const refunded = new Map();
++      for (const refund of repos.refunds.list()) {
++        refunded.set(refund.orderId, refund.amountCents);
++      }
++      return ordersToCsv(orders, { refundedCents: (order) => refunded.get(order.id) ?? 0 });
+     },
+   };
+ }

@@ -8,3 +8,4 @@ gate: [[npx, tsc, --noEmit]]
 protected: ["**/*.test.tsx", "**/*.test.ts", "packages/@mantine-tests/**", "jest.config.ts", "jsdom.mocks.ts", "jest.react.ts"]
 install_scripts: false
 timeout_minutes: 15
+test_files: { command: [npx, jest, --runTestsByPath, "{files}"], match: ["**/*.test.ts", "**/*.test.tsx"] }

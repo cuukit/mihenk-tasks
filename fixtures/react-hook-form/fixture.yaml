@@ -7,3 +7,4 @@ gate: [[npx, jest, --config, ./scripts/jest/jest.config.js]]
 protected: ["**/__tests__/**", "**/*.test.tsx", "**/*.test.ts", "scripts/jest/**"]
 install_scripts: false
 timeout_minutes: 15
+test_files: { command: [npx, jest, --config, ./scripts/jest/jest.config.js, --runTestsByPath, "{files}"], match: ["**/*.test.ts", "**/*.test.tsx"] }

@@ -1,0 +1,30 @@
+id: cl-03
+title: A customer summary for support
+fixture: shop-ledger
+set: dev
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "items/*.test.js"] }
+items:
+  - id: i1
+    title: "orderCount without cancelled orders"
+    tests: ["hidden/items/i1.test.js"]
+  - id: i2
+    title: "totalSpentCents from paid, shipped and delivered orders"
+    tests: ["hidden/items/i2.test.js"]
+  - id: i3
+    title: "lastOrderAt"
+    tests: ["hidden/items/i3.test.js"]
+  - id: i4
+    title: "email matched regardless of case"
+    tests: ["hidden/items/i4.test.js"]
+  - id: i5
+    title: "unknown email gives an empty summary"
+    tests: ["hidden/items/i5.test.js"]
+  - id: i6
+    title: "back office only (403 for the storefront)"
+    tests: ["hidden/items/i6.test.js"]
+  - id: i7
+    title: "docs/api.md row"
+    tests: ["hidden/items/i7.test.js"]

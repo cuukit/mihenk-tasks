@@ -1,0 +1,11 @@
+id: be-hardreal-02
+title: Properties with Symbol keys are stripped from objects
+fixture: zod
+base: d4108872383318e67c372eb7316244154ccda19b
+set: dev
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/pickomit.test.ts packages/zod/src/v4/classic/tests/partial.test.ts packages/zod/src/v4/classic/tests/default.test.ts packages/zod/src/v4/classic/tests/to-json-schema.test.ts packages/zod/src/v4/classic/tests/recursive-types.test.ts"]
+grade:
+  hidden: [sh, -c, "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 corepack pnpm@10.17.0 vitest run packages/zod/src/v4/classic/tests/object.test.ts"]

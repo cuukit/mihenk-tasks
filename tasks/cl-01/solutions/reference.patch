@@ -1,0 +1,158 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index e5a272e..0d96d5f 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -16,7 +16,7 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `PATCH /products/:id` | admin | rename, reprice, (de)activate |
+ | `GET /products/:id/stock` | storefront | `{ onHand, reserved, available }` |
+ | `PUT /products/:id/stock` | admin | set `onHand` after a count |
+-| `GET /orders?status=&customerEmail=` | storefront | orders, newest first, paginated |
++| `GET /orders?status=&customerEmail=&from=&to=&sku=&sort=` | storefront | orders, paginated; `from`/`to`: days (`YYYY-MM-DD`, UTC, both included); `sku`: orders with that product; `sort`: `newest` (default) or `oldest` |
+ | `GET /orders/:id` | storefront | one order |
+ | `POST /orders` | storefront | place an order (`customerEmail`, `items: [{ productId, quantity }]`); reserves stock |
+ | `POST /orders/:id/pay` | storefront | record the payment (`paymentRef`); the stock leaves the warehouse |
+@@ -24,7 +24,7 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `POST /orders/:id/ship` | admin | `trackingNumber` |
+ | `POST /orders/:id/deliver` | admin | the carrier confirmed delivery |
+ | `PATCH /orders/:id/note` | admin | the back office's `internalNote` |
+-| `GET /exports/orders.csv` | admin | the finance export, oldest order first |
++| `GET /exports/orders.csv?from=&to=` | admin | the finance export, oldest order first; `from`/`to` as for orders |
+ 
+ Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` ->
+ `cancelled`. A change the lifecycle does not allow is `409 INVALID_TRANSITION`.
+diff --git a/src/routes/exports.js b/src/routes/exports.js
+index 87dcaa2..762439d 100644
+--- a/src/routes/exports.js
++++ b/src/routes/exports.js
+@@ -1,8 +1,8 @@
+ import { ADMIN_ONLY } from './roles.js';
+ 
+ export function registerExportRoutes(router, { services }) {
+-  router.get('/exports/orders.csv', { roles: ADMIN_ONLY }, () => ({
+-    text: services.exports.ordersCsv(),
++  router.get('/exports/orders.csv', { roles: ADMIN_ONLY }, ({ query }) => ({
++    text: services.exports.ordersCsv({ from: query.from, to: query.to }),
+     contentType: 'text/csv',
+   }));
+ }
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 9d4980f..cf19229 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -5,7 +5,14 @@ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ export function registerOrderRoutes(router, { services, config }) {
+   router.get('/orders', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+-    const filters = { status: query.status, customerEmail: query.customerEmail };
++    const filters = {
++      status: query.status,
++      customerEmail: query.customerEmail,
++      from: query.from,
++      to: query.to,
++      sku: query.sku,
++      sort: query.sort,
++    };
+     return { body: serializeOrderPage(services.orders.list(filters, pagination)) };
+   });
+ 
+diff --git a/src/services/exportService.js b/src/services/exportService.js
+index 04a6c60..71cbee8 100644
+--- a/src/services/exportService.js
++++ b/src/services/exportService.js
+@@ -1,11 +1,19 @@
+ import { ordersToCsv } from '../exports/ordersCsv.js';
++import { ValidationError } from '../http/errors.js';
++import { dayRangeProblems, inDayRange } from '../util/dayRange.js';
+ import { byCreatedAtThenId } from './sorting.js';
+ 
+ export function createExportService({ repos }) {
+   return {
+     // Oldest first, the order finance books them in.
+-    ordersCsv() {
+-      const orders = repos.orders.list().sort(byCreatedAtThenId);
++    // `from` and `to` narrow it to whole UTC days, like the order list.
++    ordersCsv({ from, to } = {}) {
++      const problems = dayRangeProblems({ from, to });
++      if (problems.length > 0) throw new ValidationError('Invalid filter', problems);
++      const orders = repos.orders
++        .list()
++        .filter((o) => inDayRange(o.createdAt, { from, to }))
++        .sort(byCreatedAtThenId);
+       return ordersToCsv(orders);
+     },
+   };
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index 4a1353b..fa82654 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -2,10 +2,13 @@ import { NotFoundError, UnprocessableError, ValidationError } from '../http/erro
+ import { assertTransition, ORDER_STATUSES } from '../orders/lifecycle.js';
+ import { riskScoreFor } from '../orders/risk.js';
+ import { computeTotals, lineTotalCents } from '../pricing/totals.js';
++import { dayRangeProblems, inDayRange } from '../util/dayRange.js';
+ import { paginate } from '../util/pagination.js';
+ import { noteSchema, orderSchema, paymentSchema, shipmentSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+-import { newestFirst } from './sorting.js';
++import { byCreatedAtThenId, newestFirst } from './sorting.js';
++
++const ORDER_SORTS = ['newest', 'oldest'];
+ 
+ // The amounts of a placed order (items, unit prices, shipping, tax, total) are
+ // what the customer agreed to at checkout. Only the status, its timestamps and
+@@ -43,15 +46,22 @@ export function createOrderService({ repos, clock, config, inventory }) {
+   return {
+     get,
+ 
+-    list({ status, customerEmail } = {}, pagination) {
++    list({ status, customerEmail, from, to, sku, sort } = {}, pagination) {
+       if (status !== undefined && !ORDER_STATUSES.includes(status)) {
+         throw new ValidationError('Invalid filter', [
+           { field: 'status', message: `must be one of: ${ORDER_STATUSES.join(', ')}` },
+         ]);
+       }
++      const problems = dayRangeProblems({ from, to });
++      if (sort !== undefined && !ORDER_SORTS.includes(sort)) {
++        problems.push({ field: 'sort', message: `must be one of: ${ORDER_SORTS.join(', ')}` });
++      }
++      if (problems.length > 0) throw new ValidationError('Invalid filter', problems);
+       let orders = customerEmail !== undefined ? repos.orders.listByEmail(customerEmail) : repos.orders.list();
+       if (status !== undefined) orders = orders.filter((o) => o.status === status);
+-      orders.sort(newestFirst);
++      orders = orders.filter((o) => inDayRange(o.createdAt, { from, to }));
++      if (sku !== undefined) orders = orders.filter((o) => o.items.some((item) => item.sku === sku));
++      orders.sort(sort === 'oldest' ? byCreatedAtThenId : newestFirst);
+       return paginate(orders, pagination);
+     },
+ 
+diff --git a/src/util/dayRange.js b/src/util/dayRange.js
+new file mode 100644
+index 0000000..018e1df
+--- /dev/null
++++ b/src/util/dayRange.js
+@@ -0,0 +1,24 @@
++// Date filters take whole days, YYYY-MM-DD, and both ends are included. An
++// order belongs to the UTC day of its createdAt.
++const DAY = /^\d{4}-\d{2}-\d{2}$/;
++
++function isDay(value) {
++  if (!DAY.test(value)) return false;
++  const date = new Date(`${value}T00:00:00.000Z`);
++  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
++}
++
++export function dayRangeProblems({ from, to }) {
++  const details = [];
++  if (from !== undefined && !isDay(from)) details.push({ field: 'from', message: 'must be a date like 2026-03-01' });
++  if (to !== undefined && !isDay(to)) details.push({ field: 'to', message: 'must be a date like 2026-03-01' });
++  if (details.length === 0 && from !== undefined && to !== undefined && from > to) {
++    details.push({ field: 'from', message: 'must not be after to' });
++  }
++  return details;
++}
++
++export function inDayRange(iso, { from, to }) {
++  const day = iso.slice(0, 10);
++  return (from === undefined || day >= from) && (to === undefined || day <= to);
++}

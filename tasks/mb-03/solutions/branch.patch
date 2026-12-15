@@ -1,0 +1,65 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index e5a272e..714c355 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -31,7 +31,9 @@ Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` ->
+ 
+ ## Orders
+ 
+-What an order response contains:
++What an order response contains, and all it contains: what else is stored on
++an order (the payment reference, the risk score, the back office's note) is
++never returned.
+ 
+ | Field | Type | Meaning |
+ | --- | --- | --- |
+diff --git a/src/serializers/order.js b/src/serializers/order.js
+index e72e871..1ba02b3 100644
+--- a/src/serializers/order.js
++++ b/src/serializers/order.js
+@@ -1,9 +1,42 @@
+ // Shapes an order for API responses. Every route that returns an order, or a
+ // list of them, goes through here.
++//
++// A response carries the fields of the Orders table in docs/api.md and
++// nothing else. Whatever else is stored on an order (the payment provider's
++// reference, the risk score, the back office's note) stays inside the API; a
++// new field reaches clients once it is documented and listed here.
++export const ORDER_FIELDS = [
++  'id',
++  'customerEmail',
++  'status',
++  'subtotalCents',
++  'shippingCents',
++  'taxCents',
++  'totalCents',
++  'createdAt',
++  'updatedAt',
++  'paidAt',
++  'shippedAt',
++  'trackingNumber',
++  'deliveredAt',
++  'cancelledAt',
++  'cancelledBy',
++];
++
++const ITEM_FIELDS = ['productId', 'sku', 'name', 'quantity', 'unitPriceCents', 'lineTotalCents'];
++
++function pick(record, fields) {
++  const out = {};
++  for (const field of fields) {
++    if (record[field] !== undefined) out[field] = record[field];
++  }
++  return out;
++}
++
+ export function serializeOrder(order) {
+   return {
+-    ...order,
+-    items: order.items.map((item) => ({ ...item })),
++    ...pick(order, ORDER_FIELDS),
++    items: order.items.map((item) => pick(item, ITEM_FIELDS)),
+     itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+   };
+ }

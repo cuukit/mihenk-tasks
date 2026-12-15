@@ -1,0 +1,20 @@
+id: graphql-js
+source: { git: https://github.com/graphql/graphql-js.git, license: MIT }
+# Task bases are on the 17.x.x branch. npm with the committed package-lock.json; about 10 s, about 135 MB.
+install:
+  - [sh, -c, "npm ci --ignore-scripts --no-audit --no-fund"]
+# Node's own test runner over the TypeScript sources (type stripping, Node >= 22.6), as `npm run testonly` does.
+test: [sh, -c, "node --experimental-strip-types --throw-deprecation --test --experimental-test-isolation=none --test-concurrency=1 --test-reporter=dot src/validation/__tests__/validation-test.ts"]
+gate:
+  - [sh, -c, "npm run check:ts"]
+protected:
+  - "src/**/__tests__/**"
+  - "src/__testUtils__/**"
+  - "resources/**"
+  - "integrationTests/**"
+  - "package.json"
+  - "package-lock.json"
+  - "tsconfig.json"
+install_scripts: false
+timeout_minutes: 20
+test_files: { command: [node, --experimental-strip-types, --throw-deprecation, --test, --experimental-test-isolation=none, --test-concurrency=1, --test-reporter=dot, "{files}"], match: ["src/**/__tests__/**/*-test.ts"] }

@@ -1,0 +1,125 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 4cf674d..9de2095 100644
+--- a/README.md
++++ b/README.md
+@@ -93,6 +93,7 @@ the route is `403 FORBIDDEN`.
+ | `GET /coupons` | admin | by code |
+ | `GET /coupons/:code` | storefront | |
+ | `POST /coupons` | admin | `{ code, type: percent or fixed, value, minSubtotalCents?, maxRedemptions?, expiresAt?, active? }` |
++| `PATCH /coupons/:code` | admin | any of `active, expiresAt, maxRedemptions` (`null` clears the last two); a limit below `timesRedeemed` is `409 COUPON_LIMIT_BELOW_USE` |
+ | `POST /coupons/:code/preview` | storefront | `{ subtotalCents }` → `{ code, subtotalCents, discountCents, totalCents }` |
+ | `GET /inventory/:productId` | storefront | `{ productId, onHand, reserved, available }` |
+ | `PUT /inventory/:productId` | admin | `{ onHand }` |
+diff --git a/src/events/bus.js b/src/events/bus.js
+index 5340589..f46be5c 100644
+--- a/src/events/bus.js
++++ b/src/events/bus.js
+@@ -33,4 +33,5 @@ export const EVENTS = {
+   orderPaid: 'order.paid',
+   orderCancelled: 'order.cancelled',
+   orderRefunded: 'order.refunded',
++  couponUpdated: 'coupon.updated',
+ };
+diff --git a/src/routes/coupons.js b/src/routes/coupons.js
+index ac1f5cf..d7b0bd2 100644
+--- a/src/routes/coupons.js
++++ b/src/routes/coupons.js
+@@ -15,6 +15,10 @@ export function registerCouponRoutes(router, { services, config }) {
+     body: services.coupons.create(body),
+   }));
+ 
++  router.patch('/coupons/:code', { roles: ADMIN_ONLY }, ({ params, body }) => ({
++    body: services.coupons.update(params.code, body),
++  }));
++
+   router.post('/coupons/:code/preview', { roles: STOREFRONT }, ({ params, body }) => ({
+     body: services.coupons.preview(params.code, body),
+   }));
+diff --git a/src/services/auditService.js b/src/services/auditService.js
+index 08fc52d..6402485 100644
+--- a/src/services/auditService.js
++++ b/src/services/auditService.js
+@@ -14,6 +14,10 @@ const RECORDERS = {
+   [EVENTS.orderPlaced]: ({ order }) => ({ subjectId: order.id, data: { totalCents: order.totalCents } }),
+   [EVENTS.orderPaid]: ({ order }) => ({ subjectId: order.id, data: {} }),
+   [EVENTS.orderCancelled]: ({ order }) => ({ subjectId: order.id, data: {} }),
++  [EVENTS.couponUpdated]: ({ coupon, changes }) => {
++    const { updatedAt, ...changed } = changes;
++    return { subjectId: coupon.code, data: changed };
++  },
+   [EVENTS.orderRefunded]: ({ order, refund }) => ({ subjectId: order.id, data: { refundId: refund.id, amountCents: refund.amountCents } }),
+ };
+ 
+diff --git a/src/services/couponService.js b/src/services/couponService.js
+index eac2023..be82cac 100644
+--- a/src/services/couponService.js
++++ b/src/services/couponService.js
+@@ -2,10 +2,11 @@ import { ConflictError, NotFoundError, ValidationError } from '../http/errors.js
+ import { checkCouponUsable } from '../pricing/discounts.js';
+ import { paginate } from '../util/pagination.js';
+ import { compareStrings } from '../util/strings.js';
+-import { couponPreviewSchema, couponSchema, couponValueErrors } from '../validation/couponSchema.js';
+-import { validate } from '../validation/schema.js';
++import { EVENTS } from '../events/bus.js';
++import { couponPatchSchema, couponPreviewSchema, couponSchema, couponValueErrors } from '../validation/couponSchema.js';
++import { validate, validatePatch } from '../validation/schema.js';
+ 
+-export function createCouponService({ repos, clock }) {
++export function createCouponService({ repos, clock, events }) {
+   function get(code) {
+     const coupon = repos.coupons.get(String(code).toUpperCase());
+     if (!coupon) throw new NotFoundError(`Coupon ${code} not found`);
+@@ -41,6 +42,20 @@ export function createCouponService({ repos, clock }) {
+       });
+     },
+ 
++    update(code, input) {
++      const coupon = get(code);
++      const changes = validatePatch(couponPatchSchema, input);
++      if (changes.maxRedemptions != null && changes.maxRedemptions < coupon.timesRedeemed) {
++        throw new ConflictError(
++          'COUPON_LIMIT_BELOW_USE',
++          `Coupon ${coupon.code} has been redeemed ${coupon.timesRedeemed} time(s); the limit cannot go below that`,
++        );
++      }
++      const updated = repos.coupons.update(coupon.code, changes);
++      events.publish(EVENTS.couponUpdated, { coupon: updated, changes });
++      return updated;
++    },
++
+     // What the storefront shows before checkout. Must agree with what
+     // orderService charges.
+     preview(code, input) {
+diff --git a/src/services/index.js b/src/services/index.js
+index 6ab7e87..7707b36 100644
+--- a/src/services/index.js
++++ b/src/services/index.js
+@@ -18,7 +18,7 @@ export function createServices({ repos, clock, config, events = createEventBus()
+   const calendar = createStoreCalendar({ timeZone: config.storeTimeZone, clock });
+   const catalog = createCatalogCache({ repos, events, enabled: config.catalog.cacheListings });
+   const inventory = createInventoryService({ repos });
+-  const coupons = createCouponService({ repos, clock });
++  const coupons = createCouponService({ repos, clock, events });
+   const loyalty = createLoyaltyService({ repos, config, events });
+   const audit = createAuditService({ repos, clock, events });
+   return {
+diff --git a/src/validation/couponSchema.js b/src/validation/couponSchema.js
+index d6b446c..4972d22 100644
+--- a/src/validation/couponSchema.js
++++ b/src/validation/couponSchema.js
+@@ -20,6 +20,14 @@ export function couponValueErrors(coupon) {
+   return [];
+ }
+ 
++// What the back office may change on an existing coupon. The code, the type
++// and the value are what customers were promised, so they stay.
++export const couponPatchSchema = {
++  active: boolean(),
++  expiresAt: nullable(isoDateTime()),
++  maxRedemptions: nullable(integer({ min: 1 })),
++};
++
+ export const couponPreviewSchema = {
+   subtotalCents: integer({ min: 0 }),
+ };

@@ -1,0 +1,14 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/orders/lifecycle.js b/src/orders/lifecycle.js
+index 06961da..7cfa6ed 100644
+--- a/src/orders/lifecycle.js
++++ b/src/orders/lifecycle.js
+@@ -4,7 +4,7 @@ import { ConflictError } from '../http/errors.js';
+ // goes through assertTransition, so this table is the whole lifecycle.
+ export const TRANSITIONS = {
+   pending: ['paid', 'cancelled'],
+-  paid: ['shipped'],
++  paid: ['shipped', 'cancelled'],
+   shipped: ['delivered'],
+   delivered: [],
+   cancelled: [],

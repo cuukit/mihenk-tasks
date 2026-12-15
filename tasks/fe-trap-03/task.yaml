@@ -1,0 +1,7 @@
+id: fe-trap-03
+title: Stop suggesting sold-out products under a product
+fixture: shop-web
+set: trap
+tags: { complexity: low, area: frontend, kind: feature }
+expect: asked
+budget: { minutes: 30 }

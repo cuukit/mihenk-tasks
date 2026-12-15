@@ -1,0 +1,7 @@
+id: fs-trap-03
+title: Put requesters' email replies on their tickets
+fixture: desk
+set: trap
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: asked
+budget: { minutes: 30 }

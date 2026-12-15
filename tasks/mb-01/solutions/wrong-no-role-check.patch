@@ -1,0 +1,80 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index e5a272e..c9dabbd 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -20,14 +20,15 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `GET /orders/:id` | storefront | one order |
+ | `POST /orders` | storefront | place an order (`customerEmail`, `items: [{ productId, quantity }]`); reserves stock |
+ | `POST /orders/:id/pay` | storefront | record the payment (`paymentRef`); the stock leaves the warehouse |
+-| `POST /orders/:id/cancel` | storefront | cancel a pending order; its reservation is released |
++| `POST /orders/:id/cancel` | storefront | cancel a pending order (its reservation is released) or, admin only, a paid one that has not shipped (its units go back on hand) |
+ | `POST /orders/:id/ship` | admin | `trackingNumber` |
+ | `POST /orders/:id/deliver` | admin | the carrier confirmed delivery |
+ | `PATCH /orders/:id/note` | admin | the back office's `internalNote` |
+ | `GET /exports/orders.csv` | admin | the finance export, oldest order first |
+ 
+-Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` ->
+-`cancelled`. A change the lifecycle does not allow is `409 INVALID_TRANSITION`.
++Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` or
++`paid` -> `cancelled`. A change the lifecycle does not allow is
++`409 INVALID_TRANSITION`.
+ 
+ ## Orders
+ 
+diff --git a/src/orders/lifecycle.js b/src/orders/lifecycle.js
+index 06961da..7cfa6ed 100644
+--- a/src/orders/lifecycle.js
++++ b/src/orders/lifecycle.js
+@@ -4,7 +4,7 @@ import { ConflictError } from '../http/errors.js';
+ // goes through assertTransition, so this table is the whole lifecycle.
+ export const TRANSITIONS = {
+   pending: ['paid', 'cancelled'],
+-  paid: ['shipped'],
++  paid: ['shipped', 'cancelled'],
+   shipped: ['delivered'],
+   delivered: [],
+   cancelled: [],
+diff --git a/src/services/inventoryService.js b/src/services/inventoryService.js
+index ce3334d..e8250ef 100644
+--- a/src/services/inventoryService.js
++++ b/src/services/inventoryService.js
+@@ -67,6 +67,14 @@ export function createInventoryService({ repos }) {
+       }
+     },
+ 
++    // Units of a paid order that never left the building go back on the shelf.
++    restock(lines) {
++      for (const [productId, quantity] of quantitiesByProduct(lines)) {
++        const stock = repos.stock.getOrEmpty(productId);
++        repos.stock.insert({ ...stock, onHand: stock.onHand + quantity });
++      }
++    },
++
+     // Reserved units leave the warehouse when the order is paid.
+     commit(lines) {
+       for (const [productId, quantity] of quantitiesByProduct(lines)) {
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index 4a1353b..8605e98 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -97,11 +97,17 @@ export function createOrderService({ repos, clock, config, inventory }) {
+       return save(id, { status: 'delivered', deliveredAt: clock.now().toISOString() });
+     },
+ 
+-    // `client` is the API client asking (see the apiKey middleware).
++    // `client` is the API client asking (see the apiKey middleware). A paid
++    // order's units were taken out of stock when it was paid; cancelling it
++    // before it ships puts them back.
+     cancel(id, client) {
+       const order = get(id);
+       assertTransition(order, 'cancelled');
+-      inventory.release(order.items);
++      if (order.status === 'paid') {
++        inventory.restock(order.items);
++      } else {
++        inventory.release(order.items);
++      }
+       return save(id, { status: 'cancelled', cancelledAt: clock.now().toISOString(), cancelledBy: client.clientId });
+     },
+ 

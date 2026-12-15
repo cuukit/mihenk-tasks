@@ -1,0 +1,12 @@
+id: mb-07
+title: Show refunds in the finance export
+fixture: shop-ledger
+set: merge
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "hidden-tests/mb07-export-refunds.test.js"] }
+# Merge batch shop-merge. Needs mb-05 (its refunds) and collides with mb-06 (the
+# export's columns, the export service, docs/api.md). reference.patch resolves
+# the collision on top of mb-06; solutions/branch.patch is this change made on
+# top of mb-05's branch.patch alone (apply mb-05's branch.patch first).

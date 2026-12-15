@@ -25,3 +25,4 @@ protected:
   - "pnpm-workspace.yaml"
 install_scripts: false
 timeout_minutes: 20
+test_files: { command: [env, COREPACK_ENABLE_DOWNLOAD_PROMPT=0, COREPACK_ENABLE_STRICT=0, corepack, pnpm@10.17.0, vitest, run, "{files}"], match: ["**/*.test.ts"] }

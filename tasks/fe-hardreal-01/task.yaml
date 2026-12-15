@@ -1,0 +1,13 @@
+id: fe-hardreal-01
+title: aria-describedby is not assigned for tooltip if an aria-describedby is already present
+fixture: radix-primitives
+base: e687f38b02db68f533d62765fb18b25c63d7f47c
+set: dev
+tags: { complexity: medium, area: frontend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [pnpm, vitest, run, packages/react/popover, packages/react/alert-dialog]
+grade:
+  hidden: [pnpm, vitest, run, packages/react/dialog/src/dialog.test.tsx, packages/react/form/src/form.test.tsx, packages/react/slot/src/slot.test.tsx, packages/react/tooltip/src/tooltip.test.tsx]
+gate:
+  - [pnpm, vitest, run, packages/react/dialog, packages/react/form, packages/react/slot, packages/react/tooltip, packages/react/popover]

@@ -1,0 +1,11 @@
+id: mb-02
+title: Put a paid order on hold
+fixture: shop-ledger
+set: merge
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, "hidden-tests/mb02-order-hold.test.js"] }
+# Merge batch shop-merge. Collides with mb-01 (the paid row of the lifecycle
+# table, the order service's imports); reference.patch resolves it on top of
+# mb-01. solutions/branch.patch is this change made alone on the base.

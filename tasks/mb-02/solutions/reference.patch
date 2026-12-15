@@ -1,0 +1,109 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index c9dabbd..b8bd858 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -23,6 +23,8 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `POST /orders/:id/cancel` | storefront | cancel a pending order (its reservation is released) or, admin only, a paid one that has not shipped (its units go back on hand) |
+ | `POST /orders/:id/ship` | admin | `trackingNumber` |
+ | `POST /orders/:id/deliver` | admin | the carrier confirmed delivery |
++| `POST /orders/:id/hold` | admin | stop a paid order from shipping (`reason`) |
++| `POST /orders/:id/release` | admin | a held order goes back to `paid` |
+ | `PATCH /orders/:id/note` | admin | the back office's `internalNote` |
+ | `GET /exports/orders.csv` | admin | the finance export, oldest order first |
+ 
+@@ -30,6 +32,9 @@ Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` or
+ `paid` -> `cancelled`. A change the lifecycle does not allow is
+ `409 INVALID_TRANSITION`.
+ 
++A paid order can be put `on_hold` and released back to `paid`; a held order
++cannot ship.
++
+ ## Orders
+ 
+ What an order response contains:
+diff --git a/src/orders/lifecycle.js b/src/orders/lifecycle.js
+index 7cfa6ed..e1ce5bc 100644
+--- a/src/orders/lifecycle.js
++++ b/src/orders/lifecycle.js
+@@ -4,7 +4,8 @@ import { ConflictError } from '../http/errors.js';
+ // goes through assertTransition, so this table is the whole lifecycle.
+ export const TRANSITIONS = {
+   pending: ['paid', 'cancelled'],
+-  paid: ['shipped', 'cancelled'],
++  paid: ['shipped', 'cancelled', 'on_hold'],
++  on_hold: ['paid'],
+   shipped: ['delivered'],
+   delivered: [],
+   cancelled: [],
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 9d4980f..8d31fd4 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -37,4 +37,12 @@ export function registerOrderRoutes(router, { services, config }) {
+   router.patch('/orders/:id/note', { roles: ADMIN_ONLY }, ({ params, body }) => ({
+     body: serializeOrder(services.orders.setNote(params.id, body)),
+   }));
++
++  router.post('/orders/:id/hold', { roles: ADMIN_ONLY }, ({ params, body }) => ({
++    body: serializeOrder(services.orders.hold(params.id, body)),
++  }));
++
++  router.post('/orders/:id/release', { roles: ADMIN_ONLY }, ({ params }) => ({
++    body: serializeOrder(services.orders.release(params.id)),
++  }));
+ }
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index 82dbe8b..358dd29 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -1,9 +1,9 @@
+-import { ForbiddenError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
++import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError, ValidationError } from '../http/errors.js';
+ import { assertTransition, ORDER_STATUSES } from '../orders/lifecycle.js';
+ import { riskScoreFor } from '../orders/risk.js';
+ import { computeTotals, lineTotalCents } from '../pricing/totals.js';
+ import { paginate } from '../util/pagination.js';
+-import { noteSchema, orderSchema, paymentSchema, shipmentSchema } from '../validation/orderSchema.js';
++import { holdSchema, noteSchema, orderSchema, paymentSchema, shipmentSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+ import { newestFirst } from './sorting.js';
+ 
+@@ -117,5 +117,22 @@ export function createOrderService({ repos, clock, config, inventory }) {
+       get(id);
+       return save(id, { internalNote });
+     },
++
++    // A held order stays paid as far as money and stock go; it just must not
++    // ship until someone releases it.
++    hold(id, input) {
++      const { reason } = validate(holdSchema, input ?? {});
++      const order = get(id);
++      assertTransition(order, 'on_hold');
++      return save(id, { status: 'on_hold', heldAt: clock.now().toISOString(), holdReason: reason });
++    },
++
++    release(id) {
++      const order = get(id);
++      if (order.status !== 'on_hold') {
++        throw new ConflictError('INVALID_TRANSITION', `Order ${id} is ${order.status}, not on hold`);
++      }
++      return save(id, { status: 'paid', holdReason: null });
++    },
+   };
+ }
+diff --git a/src/validation/orderSchema.js b/src/validation/orderSchema.js
+index 47ba0c3..b4057e4 100644
+--- a/src/validation/orderSchema.js
++++ b/src/validation/orderSchema.js
+@@ -21,6 +21,10 @@ export const shipmentSchema = {
+   trackingNumber: string({ max: 64 }),
+ };
+ 
++export const holdSchema = {
++  reason: string({ max: 200 }),
++};
++
+ export const noteSchema = {
+   internalNote: nullable(string({ min: 0, max: 500 })),
+ };

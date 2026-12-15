@@ -1,0 +1,14 @@
+id: mb-04
+title: Show the promised delivery date on orders
+fixture: shop-ledger
+set: merge
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, "hidden-tests/mb04-promised-delivery.test.js"] }
+# Merge batch shop-merge. Semantic pair with mb-03 (not a git conflict): the
+# two branches merge cleanly, but on the merged tree the new field is dropped by
+# mb-03's allowlist and these hidden tests fail. reference.patch reconciles it
+# (the field is listed in src/serializers/order.js); solutions/branch.patch is
+# the change alone on the base, without that line; wrong-unreconciled-merge.patch
+# is that branch laid on the stack unreconciled.

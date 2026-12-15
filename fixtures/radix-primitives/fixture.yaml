@@ -7,3 +7,4 @@ gate: [[pnpm, vitest, run, packages/react]]
 protected: ["**/*.test.tsx", "**/*.test.ts", "internal/test-utils/**", "vitest.config.ts", "scripts/setup-tests.ts"]
 install_scripts: false
 timeout_minutes: 15
+test_files: { command: [pnpm, vitest, run, "{files}"], match: ["**/*.test.ts", "**/*.test.tsx"] }

@@ -1,0 +1,10 @@
+id: shop-ledger
+install: []
+test: [npm, test]
+gate: [[npm, run, lint], [npm, test]]
+run: { command: [npm, start], port: 4340 }
+protected:
+  - "test/**"
+  - "package.json"
+  - "scripts/**"
+test_files: { command: [node, --test, "{files}"], match: ["test/**/*.test.js"] }

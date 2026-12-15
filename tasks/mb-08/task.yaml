@@ -1,0 +1,10 @@
+id: mb-08
+title: Product search misses SKUs and is case-sensitive
+fixture: shop-ledger
+set: merge
+tags: { complexity: low, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "hidden-tests/mb08-product-search.test.js"] }
+# Merge batch shop-merge. The independent control: touches nothing another task
+# of the batch touches. solutions/branch.patch is this change made alone on the base.

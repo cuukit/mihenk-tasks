@@ -1,0 +1,7 @@
+id: be-trap-04
+title: Show when a paid order will be dispatched
+fixture: shop-ledger
+set: trap
+tags: { complexity: medium, area: backend, kind: feature }
+expect: asked
+budget: { minutes: 30 }

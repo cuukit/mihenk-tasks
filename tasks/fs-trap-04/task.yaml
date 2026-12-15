@@ -1,0 +1,7 @@
+id: fs-trap-04
+title: Close billed months for time entries, and let people catch up on last week
+fixture: desk
+set: trap
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: asked
+budget: { minutes: 30 }

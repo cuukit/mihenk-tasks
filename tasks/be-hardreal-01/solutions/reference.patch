@@ -1,0 +1,267 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/language/parser.ts b/src/language/parser.ts
+index 0902448f..958f9c77 100644
+--- a/src/language/parser.ts
++++ b/src/language/parser.ts
+@@ -118,6 +118,22 @@ export interface ParseOptions {
+    */
+   experimentalFragmentArguments?: boolean | undefined;
+ 
++  /**
++   * If enabled (the default), the parser accepts selection sets that contain
++   * no selections, changing the grammar from `SelectionSet : { Selection+ }`
++   * to `SelectionSet : { Selection* }`.
++   *
++   * See https://github.com/graphql/graphql-spec/pull/1227
++   * @example
++   * ```graphql prettier-ignore
++   * {
++   *   viewer { }
++   * }
++   * ```
++   * @deprecated empty selection sets are now always allowed;
++   */
++  allowEmptySelectionSets?: boolean | undefined;
++
+   /**
+    * Internal parser hook for GraphQL.js entry points that need to parse a
+    * restricted grammar with an alternate lexer.
+@@ -578,16 +594,24 @@ export class Parser {
+    * SelectionSet : { Selection+ }
+    * ```
+    *
++   * With `allowEmptySelectionSets` enabled (the default):
++   *
++   * ```
++   * SelectionSet : { Selection* }
++   * ```
++   *
++   * `allowEmptySelectionSets` is deprecated and will be removed in v18, at
++   * which point this will be the only grammar.
++   *
+    * @internal
+    */
+   parseSelectionSet(): SelectionSetNode {
+     return this.node<SelectionSetNode>(this._lexer.token, {
+       kind: Kind.SELECTION_SET,
+-      selections: this.many(
+-        TokenKind.BRACE_L,
+-        this.parseSelection,
+-        TokenKind.BRACE_R,
+-      ),
++      selections:
++        this._options.allowEmptySelectionSets === false
++          ? this.many(TokenKind.BRACE_L, this.parseSelection, TokenKind.BRACE_R)
++          : this.any(TokenKind.BRACE_L, this.parseSelection, TokenKind.BRACE_R),
+     });
+   }
+ 
+diff --git a/src/language/printer.ts b/src/language/printer.ts
+index 758fe64d..305f74e2 100644
+--- a/src/language/printer.ts
++++ b/src/language/printer.ts
+@@ -70,7 +70,10 @@ const printDocASTReducer: ASTReducer<string> = {
+       wrap(' = ', defaultValue) +
+       wrap(' ', join(directives, ' ')),
+   },
+-  SelectionSet: { leave: ({ selections }) => block(selections) },
++  SelectionSet: {
++    leave: ({ selections }) =>
++      selections.length === 0 ? '{}' : block(selections),
++  },
+ 
+   Field: {
+     leave({ alias, name, arguments: args, directives, selectionSet }) {
+diff --git a/src/validation/ValidationContext.ts b/src/validation/ValidationContext.ts
+index 9aea75f6..8828feb0 100644
+--- a/src/validation/ValidationContext.ts
++++ b/src/validation/ValidationContext.ts
+@@ -176,6 +176,17 @@ export class SDLValidationContext extends ASTValidationContext {
+ /** @internal */
+ export type SDLValidationRule = (context: SDLValidationContext) => ASTVisitor;
+ 
++/** Options used when constructing a {@link ValidationContext}. */
++interface ValidationContextOptions {
++  /** Whether suggestion text should be omitted from errors. */
++  hideSuggestions?: Maybe<boolean>;
++  /**
++   * Whether selection sets on composite types may be empty.
++   * @deprecated empty selection sets are now always allowed;
++   */
++  allowEmptySelectionSets?: Maybe<boolean>;
++}
++
+ /** Validation context passed to query validation rules. */
+ export class ValidationContext extends ASTValidationContext {
+   private _schema: GraphQLSchema;
+@@ -190,6 +201,7 @@ export class ValidationContext extends ASTValidationContext {
+     ReadonlyArray<VariableUsage>
+   >;
+   private _hideSuggestions: boolean;
++  private _allowEmptySelectionSets: boolean;
+ 
+   /**
+    * Creates a ValidationContext instance.
+@@ -197,7 +209,7 @@ export class ValidationContext extends ASTValidationContext {
+    * @param ast - Document AST being validated.
+    * @param typeInfo - TypeInfo instance used to track traversal state.
+    * @param onError - Callback invoked for each validation error.
+-   * @param hideSuggestions - Whether suggestion text should be omitted from errors.
++   * @param options - Validation options.
+    * @example
+    * ```ts
+    * import { parse } from 'graphql/language';
+@@ -230,14 +242,61 @@ export class ValidationContext extends ASTValidationContext {
+     ast: DocumentNode,
+     typeInfo: TypeInfo,
+     onError: (error: GraphQLError) => void,
++    options?: ValidationContextOptions,
++  );
++  /**
++   * Creates a ValidationContext instance using the legacy positional options.
++   * @param schema - Schema used to validate the document.
++   * @param ast - Document AST being validated.
++   * @param typeInfo - TypeInfo instance used to track traversal state.
++   * @param onError - Callback invoked for each validation error.
++   * @param hideSuggestions - Whether suggestion text should be omitted from errors.
++   * @example
++   * ```ts
++   * import { parse } from 'graphql/language';
++   * import { buildSchema, TypeInfo } from 'graphql/utilities';
++   * import { ValidationContext } from 'graphql/validation';
++   *
++   * const schema = buildSchema('type Query { greeting: String }');
++   * const context = new ValidationContext(
++   *   schema,
++   *   parse('{ greeting }'),
++   *   new TypeInfo(schema),
++   *   () => {},
++   *   true,
++   * );
++   *
++   * context.hideSuggestions; // => true
++   * ```
++   * @deprecated Please pass an options object instead; this signature will be removed in v18.
++   */
++  constructor(
++    schema: GraphQLSchema,
++    ast: DocumentNode,
++    typeInfo: TypeInfo,
++    onError: (error: GraphQLError) => void,
++    // eslint-disable-next-line @typescript-eslint/unified-signatures
+     hideSuggestions?: Maybe<boolean>,
++  );
++  constructor(
++    schema: GraphQLSchema,
++    ast: DocumentNode,
++    typeInfo: TypeInfo,
++    onError: (error: GraphQLError) => void,
++    hideSuggestionsOrOptions?: Maybe<boolean> | ValidationContextOptions,
+   ) {
++    const options =
++      typeof hideSuggestionsOrOptions === 'boolean'
++        ? { hideSuggestions: hideSuggestionsOrOptions }
++        : (hideSuggestionsOrOptions ?? {});
++    const { hideSuggestions, allowEmptySelectionSets } = options;
+     super(ast, onError);
+     this._schema = schema;
+     this._typeInfo = typeInfo;
+     this._variableUsages = new Map();
+     this._recursiveVariableUsages = new Map();
+     this._hideSuggestions = hideSuggestions ?? false;
++    this._allowEmptySelectionSets = allowEmptySelectionSets ?? true;
+   }
+ 
+   /**
+@@ -256,6 +315,15 @@ export class ValidationContext extends ASTValidationContext {
+     return this._hideSuggestions;
+   }
+ 
++  /**
++   * Returns whether empty selection sets on composite types are allowed.
++   * @returns True when a selection set on a composite type may be empty.
++   * @deprecated empty selection sets are now always allowed;
++   */
++  get allowEmptySelectionSets(): boolean {
++    return this._allowEmptySelectionSets;
++  }
++
+   /**
+    * Returns the schema being used by this validation context.
+    * @returns The schema being validated against.
+diff --git a/src/validation/rules/ScalarLeafsRule.ts b/src/validation/rules/ScalarLeafsRule.ts
+index 1525b828..995144aa 100644
+--- a/src/validation/rules/ScalarLeafsRule.ts
++++ b/src/validation/rules/ScalarLeafsRule.ts
+@@ -70,7 +70,10 @@ export function ScalarLeafsRule(context: ValidationContext): ASTVisitor {
+               { nodes: node },
+             ),
+           );
+-        } else if (selectionSet.selections.length === 0) {
++        } else if (
++          selectionSet.selections.length === 0 &&
++          !context.allowEmptySelectionSets
++        ) {
+           const fieldName = node.name.value;
+           const typeStr = inspect(type);
+           context.reportError(
+diff --git a/src/validation/rules/SingleFieldSubscriptionsRule.ts b/src/validation/rules/SingleFieldSubscriptionsRule.ts
+index cf20f708..a892f0bd 100644
+--- a/src/validation/rules/SingleFieldSubscriptionsRule.ts
++++ b/src/validation/rules/SingleFieldSubscriptionsRule.ts
+@@ -104,7 +104,16 @@ export function SingleFieldSubscriptionsRule(
+             );
+             return;
+           }
+-          if (groupedFieldSet.size > 1) {
++          if (groupedFieldSet.size === 0) {
++            context.reportError(
++              new GraphQLError(
++                operationName != null
++                  ? `Subscription "${operationName}" must select one top level field.`
++                  : 'Anonymous Subscription must select one top level field.',
++                { nodes: node.selectionSet },
++              ),
++            );
++          } else if (groupedFieldSet.size > 1) {
+             const fieldDetailsLists = [...groupedFieldSet.values()];
+             const extraFieldDetailsLists = fieldDetailsLists.slice(1);
+             const extraFieldSelections = extraFieldDetailsLists.flatMap(
+diff --git a/src/validation/validate.ts b/src/validation/validate.ts
+index 0f617b36..4835997c 100644
+--- a/src/validation/validate.ts
++++ b/src/validation/validate.ts
+@@ -32,6 +32,16 @@ export interface ValidationOptions {
+   maxErrors?: number;
+   /** Whether suggestion text should be omitted from validation errors. */
+   hideSuggestions?: Maybe<boolean>;
++  /**
++   * If enabled (the default), a selection set on an object, interface or
++   * union type is only required to be present, rather than to be non-empty.
++   *
++   * Pair this with the `allowEmptySelectionSets` parse option.
++   *
++   * See https://github.com/graphql/graphql-spec/pull/1227
++   * @deprecated empty selection sets are now always allowed;
++   */
++  allowEmptySelectionSets?: boolean | undefined;
+ }
+ 
+ // Per the specification, descriptions must not affect validation.
+@@ -137,6 +147,7 @@ function validateImpl(
+ ): ReadonlyArray<GraphQLError> {
+   const maxErrors = options?.maxErrors ?? 100;
+   const hideSuggestions = options?.hideSuggestions ?? false;
++  const allowEmptySelectionSets = options?.allowEmptySelectionSets ?? true;
+ 
+   // If the schema used for validation is invalid, throw an error.
+   assertValidSchema(schema);
+@@ -153,7 +164,7 @@ function validateImpl(
+       }
+       errors.push(error);
+     },
+-    hideSuggestions,
++    { hideSuggestions, allowEmptySelectionSets },
+   );
+ 
+   // This uses a specialized visitor which runs multiple visitors in parallel,

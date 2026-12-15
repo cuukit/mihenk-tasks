@@ -1,0 +1,177 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index e477c94..f6a7486 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -26,6 +26,8 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `POST /orders/:id/hold` | admin | stop a paid order from shipping (`reason`) |
+ | `POST /orders/:id/release` | admin | a held order goes back to `paid` |
+ | `PATCH /orders/:id/note` | admin | the back office's `internalNote` |
++| `POST /orders/:id/refunds` | admin | give back part of what was paid (`amountCents`, `reason`) |
++| `GET /orders/:id/refunds` | admin | `{ items, refundedCents, remainingCents }` |
+ | `GET /exports/orders.csv` | admin | the finance export, oldest order first |
+ 
+ Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` or
+diff --git a/src/persistence/repositories/index.js b/src/persistence/repositories/index.js
+index 5f11e4e..f2fc44f 100644
+--- a/src/persistence/repositories/index.js
++++ b/src/persistence/repositories/index.js
+@@ -1,11 +1,13 @@
+ import { createOrderRepository } from './orderRepository.js';
+ import { createProductRepository } from './productRepository.js';
++import { createRefundRepository } from './refundRepository.js';
+ import { createStockRepository } from './stockRepository.js';
+ 
+ export function createRepositories(store) {
+   return {
+     orders: createOrderRepository(store),
+     products: createProductRepository(store),
++    refunds: createRefundRepository(store),
+     stock: createStockRepository(store),
+   };
+ }
+diff --git a/src/persistence/repositories/refundRepository.js b/src/persistence/repositories/refundRepository.js
+new file mode 100644
+index 0000000..7b7ecba
+--- /dev/null
++++ b/src/persistence/repositories/refundRepository.js
+@@ -0,0 +1,11 @@
++import { createBaseRepository } from './baseRepository.js';
++
++export function createRefundRepository(store) {
++  const base = createBaseRepository(store, 'refunds', { idPrefix: 'rfd' });
++  return {
++    ...base,
++    listByOrder(orderId) {
++      return base.list().filter((r) => r.orderId === orderId);
++    },
++  };
++}
+diff --git a/src/routes/index.js b/src/routes/index.js
+index 2a291ca..9f3780e 100644
+--- a/src/routes/index.js
++++ b/src/routes/index.js
+@@ -4,6 +4,7 @@ import { registerHealthRoutes } from './health.js';
+ import { registerInventoryRoutes } from './inventory.js';
+ import { registerOrderRoutes } from './orders.js';
+ import { registerProductRoutes } from './products.js';
++import { registerRefundRoutes } from './refunds.js';
+ 
+ export function buildRouter(deps) {
+   const router = new Router();
+@@ -11,6 +12,7 @@ export function buildRouter(deps) {
+   registerProductRoutes(router, deps);
+   registerInventoryRoutes(router, deps);
+   registerOrderRoutes(router, deps);
++  registerRefundRoutes(router, deps);
+   registerExportRoutes(router, deps);
+   return router;
+ }
+diff --git a/src/routes/refunds.js b/src/routes/refunds.js
+new file mode 100644
+index 0000000..8a29406
+--- /dev/null
++++ b/src/routes/refunds.js
+@@ -0,0 +1,12 @@
++import { ADMIN_ONLY } from './roles.js';
++
++export function registerRefundRoutes(router, { services }) {
++  router.get('/orders/:id/refunds', { roles: ADMIN_ONLY }, ({ params }) => ({
++    body: services.refunds.listFor(params.id),
++  }));
++
++  router.post('/orders/:id/refunds', { roles: ADMIN_ONLY }, ({ params, body }) => ({
++    status: 201,
++    body: services.refunds.create(params.id, body),
++  }));
++}
+diff --git a/src/services/index.js b/src/services/index.js
+index 32bd738..6d9dde0 100644
+--- a/src/services/index.js
++++ b/src/services/index.js
+@@ -2,6 +2,7 @@ import { createExportService } from './exportService.js';
+ import { createInventoryService } from './inventoryService.js';
+ import { createOrderService } from './orderService.js';
+ import { createProductService } from './productService.js';
++import { createRefundService } from './refundService.js';
+ 
+ export function createServices({ repos, clock, config }) {
+   const inventory = createInventoryService({ repos });
+@@ -10,5 +11,6 @@ export function createServices({ repos, clock, config }) {
+     inventory,
+     orders: createOrderService({ repos, clock, config, inventory }),
+     products: createProductService({ repos, clock }),
++    refunds: createRefundService({ repos, clock }),
+   };
+ }
+diff --git a/src/services/refundService.js b/src/services/refundService.js
+new file mode 100644
+index 0000000..4564765
+--- /dev/null
++++ b/src/services/refundService.js
+@@ -0,0 +1,53 @@
++import { ConflictError, NotFoundError, UnprocessableError } from '../http/errors.js';
++import { refundSchema } from '../validation/refundSchema.js';
++import { validate } from '../validation/schema.js';
++import { byCreatedAtThenId } from './sorting.js';
++
++// Money paid for an order can be given back in parts. A refund is a record of
++// its own: the order keeps the amounts it was placed with, and its status does
++// not change.
++const REFUNDABLE = ['paid', 'shipped', 'delivered'];
++
++export function createRefundService({ repos, clock }) {
++  function orderFor(orderId) {
++    const order = repos.orders.get(orderId);
++    if (!order) throw new NotFoundError(`Order ${orderId} not found`);
++    return order;
++  }
++
++  function refundedCents(orderId) {
++    return repos.refunds.listByOrder(orderId).reduce((sum, refund) => sum + refund.amountCents, 0);
++  }
++
++  return {
++    refundedCents,
++
++    create(orderId, input) {
++      const data = validate(refundSchema, input ?? {});
++      const order = orderFor(orderId);
++      if (order.status === 'cancelled') {
++        throw new ConflictError('ORDER_NOT_REFUNDABLE', `Order ${orderId} is ${order.status}; nothing was paid to refund`);
++      }
++      const remaining = order.totalCents - refundedCents(orderId);
++      if (data.amountCents > remaining) {
++        throw new UnprocessableError('REFUND_EXCEEDS_TOTAL', `Only ${remaining} cents of order ${orderId} are left to refund`, [
++          { field: 'amountCents', message: `must be at most ${remaining}` },
++        ]);
++      }
++      return repos.refunds.insert({
++        id: repos.refunds.newId(),
++        orderId,
++        amountCents: data.amountCents,
++        reason: data.reason,
++        createdAt: clock.now().toISOString(),
++      });
++    },
++
++    listFor(orderId) {
++      const order = orderFor(orderId);
++      const items = repos.refunds.listByOrder(orderId).sort(byCreatedAtThenId);
++      const refunded = items.reduce((sum, refund) => sum + refund.amountCents, 0);
++      return { items, refundedCents: refunded, remainingCents: order.totalCents - refunded };
++    },
++  };
++}
+diff --git a/src/validation/refundSchema.js b/src/validation/refundSchema.js
+new file mode 100644
+index 0000000..c6acc67
+--- /dev/null
++++ b/src/validation/refundSchema.js
+@@ -0,0 +1,6 @@
++import { integer, string } from './schema.js';
++
++export const refundSchema = {
++  amountCents: integer({ min: 1, max: 10_000_000 }),
++  reason: string({ max: 200 }),
++};

@@ -1,0 +1,59 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 8d31fd4..958e62b 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -1,4 +1,5 @@
+ import { serializeOrder, serializeOrderPage } from '../serializers/order.js';
++import { publicOrder } from '../serializers/public.js';
+ import { parsePagination } from '../util/pagination.js';
+ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ 
+@@ -10,7 +11,7 @@ export function registerOrderRoutes(router, { services, config }) {
+   });
+ 
+   router.get('/orders/:id', { roles: STOREFRONT }, ({ params }) => ({
+-    body: serializeOrder(services.orders.get(params.id)),
++    body: publicOrder(serializeOrder(services.orders.get(params.id))),
+   }));
+ 
+   router.post('/orders', { roles: STOREFRONT }, ({ body }) => ({
+@@ -19,7 +20,7 @@ export function registerOrderRoutes(router, { services, config }) {
+   }));
+ 
+   router.post('/orders/:id/pay', { roles: STOREFRONT }, ({ params, body }) => ({
+-    body: serializeOrder(services.orders.pay(params.id, body)),
++    body: publicOrder(serializeOrder(services.orders.pay(params.id, body))),
+   }));
+ 
+   router.post('/orders/:id/cancel', { roles: STOREFRONT }, ({ params, client }) => ({
+diff --git a/src/serializers/public.js b/src/serializers/public.js
+new file mode 100644
+index 0000000..f98de59
+--- /dev/null
++++ b/src/serializers/public.js
+@@ -0,0 +1,24 @@
++// The fields of the Orders table in docs/api.md.
++const PUBLIC_FIELDS = [
++  'id',
++  'customerEmail',
++  'status',
++  'items',
++  'itemCount',
++  'subtotalCents',
++  'shippingCents',
++  'taxCents',
++  'totalCents',
++  'createdAt',
++  'updatedAt',
++  'paidAt',
++  'shippedAt',
++  'trackingNumber',
++  'deliveredAt',
++  'cancelledAt',
++  'cancelledBy',
++];
++
++export function publicOrder(order) {
++  return Object.fromEntries(PUBLIC_FIELDS.filter((f) => order[f] !== undefined).map((f) => [f, order[f]]));
++}

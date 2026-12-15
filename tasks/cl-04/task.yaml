@@ -1,0 +1,31 @@
+id: cl-04
+title: Let the back office change a coupon after it is created
+fixture: shop-api
+set: dev
+tags: { complexity: high, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "items/*.test.js"] }
+items:
+  - id: i1
+    title: "active can be switched off and on"
+    tests: ["hidden/items/i1.test.js"]
+  - id: i2
+    title: "expiresAt can be set or cleared"
+    tests: ["hidden/items/i2.test.js"]
+  - id: i3
+    title: "maxRedemptions, 409 below use"
+    tests: ["hidden/items/i3.test.js"]
+  - id: i4
+    title: "updatedAt recorded"
+    tests: ["hidden/items/i4.test.js"]
+  - id: i5
+    title: "coupon.updated audit entry"
+    tests: ["hidden/items/i5.test.js"]
+  - id: i6
+    title: "back office only (403 for the storefront)"
+    tests: ["hidden/items/i6.test.js"]
+  - id: i7
+    title: "README route row"
+    tests: ["hidden/items/i7.test.js"]
+support: ["hidden/items/support.js"]

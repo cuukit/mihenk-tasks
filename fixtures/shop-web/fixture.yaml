@@ -12,3 +12,4 @@ protected:
   - "tsconfig.json"
   - "package.json"
   - "package-lock.json"
+test_files: { command: [npx, vitest, run, "{files}"], match: ["src/**/*.test.ts", "src/**/*.test.tsx"] }

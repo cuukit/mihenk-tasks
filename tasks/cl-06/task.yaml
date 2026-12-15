@@ -1,0 +1,28 @@
+id: cl-06
+title: Gift messages on orders
+fixture: shop-api
+set: dev
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 45 }
+grade: { hidden: [node, --test, "items/*.test.js"] }
+items:
+  - id: i1
+    title: "trimmed, blank counts as none"
+    tests: ["hidden/items/i1.test.js"]
+  - id: i2
+    title: "at most 200 characters (400)"
+    tests: ["hidden/items/i2.test.js"]
+  - id: i3
+    title: "gift message on the receipt"
+    tests: ["hidden/items/i3.test.js"]
+  - id: i4
+    title: "gift=true|false filter on GET /orders"
+    tests: ["hidden/items/i4.test.js"]
+  - id: i5
+    title: "PATCH /orders/:id/gift-message while pending"
+    tests: ["hidden/items/i5.test.js"]
+  - id: i6
+    title: "README route table"
+    tests: ["hidden/items/i6.test.js"]
+support: ["hidden/items/support.js"]

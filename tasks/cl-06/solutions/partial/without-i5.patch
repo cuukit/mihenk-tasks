@@ -1,0 +1,119 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 4cf674d..f69494b 100644
+--- a/README.md
++++ b/README.md
+@@ -82,9 +82,10 @@ the route is `403 FORBIDDEN`.
+ | `GET /customers` | storefront | oldest first; `email` filter |
+ | `GET /customers/:id`, `POST /customers`, `PATCH /customers/:id` | storefront | `{ name, email }` |
+ | `GET /customers/:id/loyalty` | storefront | `{ customerId, points, tier, freeShippingOverCents }` |
+-| `GET /orders` | storefront | newest first; `customerId`, `status` filters |
++| `GET /orders` | storefront | newest first; `customerId`, `status`, `gift` (`true`: orders with a gift message, `false`: without) filters |
+ | `GET /orders/:id` | storefront | |
+-| `POST /orders` | storefront | `{ customerId, items: [{ productId, quantity }], couponCode? }` |
++| `POST /orders` | storefront | `{ customerId, items: [{ productId, quantity }], couponCode?, giftMessage? }`; `giftMessage`: up to 200 characters, printed on the receipt |
++| `PATCH /orders/:id/gift-message` | storefront | pending orders only; `{ giftMessage }` (`null` removes it) |
+ | `POST /orders/:id/pay`, `POST /orders/:id/cancel` | storefront | pending orders only |
+ | `POST /orders/:id/refund` | admin | paid orders only; `{ reason?, restock? }` |
+ | `GET /orders/:id/refunds` | admin | `{ items: [refund] }` |
+diff --git a/src/notifications/receipt.js b/src/notifications/receipt.js
+index cf3f2db..93c9582 100644
+--- a/src/notifications/receipt.js
++++ b/src/notifications/receipt.js
+@@ -34,5 +34,9 @@ export function renderReceipt(order, { timeZone }) {
+   lines.push(row('Shipping', order.shippingCents === 0 ? 'free' : formatCents(order.shippingCents)));
+   lines.push(row('Tax', formatCents(order.taxCents)));
+   lines.push(row('Total', formatCents(order.totalCents)));
++  if (order.giftMessage) {
++    lines.push('');
++    lines.push(`Gift message: ${order.giftMessage}`);
++  }
+   return `${lines.join('\n')}\n`;
+ }
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 3808b20..ecdc54b 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -5,7 +5,7 @@ import { ADMIN_ONLY, STOREFRONT } from './roles.js';
+ export function registerOrderRoutes(router, { services, config }) {
+   router.get('/orders', { roles: STOREFRONT }, ({ query }) => {
+     const pagination = parsePagination(query, config.pagination);
+-    const filters = { customerId: query.customerId, status: query.status };
++    const filters = { customerId: query.customerId, status: query.status, gift: query.gift };
+     return { body: services.orders.list(filters, pagination) };
+   });
+ 
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index d12103a..eb0fb21 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -49,6 +49,12 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+     }
+   }
+ 
++  // A gift message is printed on the packing slip as given.
++  function giftMessageOf(data) {
++    const text = data.giftMessage?.trim();
++    return text ? text : null;
++  }
++
+   function transition(id, from, to) {
+     const order = get(id);
+     if (order.status !== from) {
+@@ -60,7 +66,7 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+   const service = {
+     get,
+ 
+-    list({ customerId, status } = {}, pagination) {
++    list({ customerId, status, gift } = {}, pagination) {
+       if (status !== undefined && !ORDER_STATUSES.includes(status)) {
+         throw new ValidationError('Invalid filter', [
+           { field: 'status', message: `must be one of: ${ORDER_STATUSES.join(', ')}` },
+@@ -68,6 +74,12 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+       }
+       let orders = customerId !== undefined ? repos.orders.listByCustomer(customerId) : repos.orders.list();
+       if (status !== undefined) orders = orders.filter((o) => o.status === status);
++      if (gift !== undefined) {
++        if (gift !== 'true' && gift !== 'false') {
++          throw new ValidationError('Invalid filter', [{ field: 'gift', message: 'must be true or false' }]);
++        }
++        orders = orders.filter((o) => (o.giftMessage != null) === (gift === 'true'));
++      }
+       orders.sort(newestFirst);
+       return paginate(orders, pagination);
+     },
+@@ -116,6 +128,7 @@ export function createOrderService({ repos, clock, config, inventory, coupons, l
+         status: 'pending',
+         items,
+         couponCode: coupon ? coupon.code : null,
++        giftMessage: giftMessageOf(data),
+         ...totals,
+         createdAt: now,
+         updatedAt: now,
+diff --git a/src/validation/orderSchema.js b/src/validation/orderSchema.js
+index f4a86d8..3bf1cbe 100644
+--- a/src/validation/orderSchema.js
++++ b/src/validation/orderSchema.js
+@@ -1,6 +1,8 @@
+-import { arrayOf, boolean, integer, optional, string } from './schema.js';
++import { arrayOf, boolean, integer, nullable, optional, string } from './schema.js';
+ 
+ export const MAX_LINE_QUANTITY = 99;
++export const GIFT_MESSAGE_MAX = 200;
++const giftMessage = nullable(string({ min: 0, max: GIFT_MESSAGE_MAX }));
+ 
+ export const orderSchema = {
+   customerId: string({ max: 40 }),
+@@ -12,8 +14,12 @@ export const orderSchema = {
+     { min: 1, max: 50 },
+   ),
+   couponCode: optional(string({ max: 24 })),
++  giftMessage: optional(giftMessage),
+ };
+ 
++// Changing the gift message of an order that has not been paid yet.
++export const giftMessagePatchSchema = { giftMessage };
++
+ export const refundSchema = {
+   reason: optional(string({ max: 200 })),
+   restock: optional(boolean()),

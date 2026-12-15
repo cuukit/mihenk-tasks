@@ -1,0 +1,12 @@
+id: mb-06
+title: "Finance export: tax and shipping columns, no cancelled orders"
+fixture: shop-ledger
+set: merge
+tags: { complexity: medium, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, "hidden-tests/mb06-export-tax-shipping.test.js"] }
+# Merge batch shop-merge. Collides with mb-07: both add columns to the end of
+# COLUMNS (src/exports/ordersCsv.js), change the four-line body of the export
+# service's ordersCsv, and the same paragraph of docs/api.md.
+# solutions/branch.patch is this change made alone on the base.

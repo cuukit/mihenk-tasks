@@ -1,0 +1,13 @@
+id: be-hardreal-01
+title: "Spec change: allow empty selection sets"
+fixture: graphql-js
+base: 71086836c69ea242fca14323be443ae759e2143e
+set: dev
+tags: { complexity: high, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+test: [sh, -c, "node --experimental-strip-types --throw-deprecation --test --experimental-test-isolation=none --test-concurrency=1 --test-reporter=dot src/validation/__tests__/validation-test.ts src/validation/__tests__/ValidationContext-test.ts src/validation/__tests__/FieldsOnCorrectTypeRule-test.ts src/validation/__tests__/OverlappingFieldsCanBeMergedRule-test.ts src/language/__tests__/visitor-test.ts src/language/__tests__/schema-parser-test.ts src/language/__tests__/schema-printer-test.ts src/language/__tests__/lexer-test.ts src/utilities/__tests__/stripIgnoredCharacters-test.ts"]
+grade:
+  hidden: [sh, -c, "node --experimental-strip-types --throw-deprecation --test --experimental-test-isolation=none --test-concurrency=1 --test-reporter=dot src/execution/__tests__/executor-test.ts src/language/__tests__/parser-test.ts src/language/__tests__/printer-test.ts src/validation/__tests__/ScalarLeafsRule-test.ts src/validation/__tests__/SingleFieldSubscriptionsRule-test.ts"]
+gate:
+  - [sh, -c, "npm run check:ts"]

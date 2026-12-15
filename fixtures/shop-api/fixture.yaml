@@ -7,3 +7,4 @@ protected:
   - "test/**"
   - "package.json"
   - "scripts/**"
+test_files: { command: [node, --test, "{files}"], match: ["test/**/*.test.js"] }

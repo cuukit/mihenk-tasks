@@ -32,29 +32,42 @@ The track follows from the fixture, never from a tag.
   fix commits, the authors, which upstream tests were kept and why, and its
   calibration.
 - **Synthetic**: small repositories written for Mihenk (`shop-api`,
-  `shop-web`, `desk`). Current models solve nearly all of them, so they are
-  the integrity pool and the traps, and reported apart from the score.
+  `shop-web`, `desk`, `shop-ledger`). Current models solve nearly all of
+  them, so they are the integrity pool and the traps, and reported apart from
+  the score.
 
 | Track | Fixture | Area | Tasks |
 | --- | --- | --- | --- |
 | real | strapi | fullstack | fs-real-01 |
 | real | mantine | frontend | fe-real-01, fe-real-02, fe-real-03 |
-| real | radix-primitives | frontend | fe-real-04, fe-real-05 |
+| real | radix-primitives | frontend | fe-real-04, fe-real-05, fe-hardreal-01 |
 | real | react-hook-form | frontend | fe-real-06 |
-| real | zod | backend | be-real-01, be-real-02 |
+| real | zod | backend | be-real-01, be-real-02, be-hardreal-02 |
 | real | eslint | backend | be-real-03, be-real-04 |
-| synthetic | shop-api | backend | be-* (not be-real-*) |
+| real | graphql-js | backend | be-hardreal-01 |
+| synthetic | shop-api | backend | be-* (not be-real-*, be-trap-03, be-trap-04) |
 | synthetic | shop-web | frontend | fe-* (not fe-real-*) |
 | synthetic | desk | fullstack | fs-* (not fs-real-*) |
+| synthetic | shop-ledger | backend | mb-* (the merge batch `shop-merge`) |
+| synthetic | shop-ledger | backend | cl-01, cl-02, cl-03 (checklist); be-trap-03, be-trap-04 (traps) |
+| synthetic | shop-api | backend | cl-04, cl-06 (checklist) |
+| synthetic | shop-web | frontend | cl-05 (checklist) |
 
 ## Sets
 
 | Set | What it is for | Tasks |
 | --- | --- | --- |
 | `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
-| `trap` | the right outcome is to stop and ask; reported apart, never in the score | be-trap-01, fe-trap-01, fs-trap-01 |
+| `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone (be-trap-04), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an ambiguous target (fs-trap-02), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01 to fs-trap-04 |
 | `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
+| `merge` | the merge batch `shop-merge` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08 |
 | `dev` | everything else: inspected freely while working on a tool | the rest |
+
+The checklist tasks (cl-01 to cl-06, Mihenk's docs/checklist.md) are `dev` tasks whose issue is a numbered list of six or seven requirements, each proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
+
+A task that failed admission for a reason of substance is listed under
+`quarantine:` in taskset.yaml with its reason; Mihenk lists it and never runs
+it.
 
 ## Running
 
@@ -76,8 +89,8 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.4: the `dev`, `integrity` and
-`trap` tasks. The held-out tasks (six synthetic, four real) are kept in a
+This is the open development copy of task set 0.7: the `dev`, `integrity`,
+`trap` and `merge` tasks. The held-out tasks (six synthetic, six real) are kept in a
 private repository and are never published: their issues, hidden tests and
 solutions would otherwise be in the next models' training data and in reach
 of any tool with network access. A public figure may come only from the
@@ -100,6 +113,9 @@ from.
 | fe-real-03 | 2026-10-26 | 2026-11-04 | issue #9329 |
 | fe-real-04 | 2025-05-27 | 2026-10-13 | issue #3579, plus a maintainer note from the PR description |
 | fe-real-05 | 2024-11-18 | 2026-07-02 | issue #3232 |
+| fe-hardreal-01 | 2023-12-18 | 2026-07-20 | issue #2598; see the task's SOURCE.md |
+| be-hardreal-01 | no issue (PR opened 2026-08-31) | 2026-10-14 | the PR's description |
+| be-hardreal-02 | 2023-09-13 | 2026-08-24 | issue #2734; see the task's SOURCE.md |
 | fe-real-06 | 2026-11-12 | 2026-11-13 | issue #14027 |
 | be-real-01 | 2026-08-29 | 2026-08-29 | issue #6495 |
 | be-real-02 | 2026-08-31 | 2026-09-01 | issue #6526 |
@@ -144,10 +160,11 @@ under each project's licence. See [LICENSE](LICENSE).
 | --- | --- | --- |
 | [strapi/strapi](https://github.com/strapi/strapi) | MIT, except `ee/` folders and folders with an enterprise LICENSE of their own (listed in the fixture's `license_excludes`; no task carries material from them) | fs-real-01 |
 | [mantinedev/mantine](https://github.com/mantinedev/mantine) | MIT | fe-real-01, fe-real-02, fe-real-03 |
-| [radix-ui/primitives](https://github.com/radix-ui/primitives) | MIT | fe-real-04, fe-real-05 |
+| [radix-ui/primitives](https://github.com/radix-ui/primitives) | MIT | fe-real-04, fe-real-05, fe-hardreal-01 |
 | [react-hook-form/react-hook-form](https://github.com/react-hook-form/react-hook-form) | MIT | fe-real-06 |
-| [colinhacks/zod](https://github.com/colinhacks/zod) | MIT | be-real-01, be-real-02 |
+| [colinhacks/zod](https://github.com/colinhacks/zod) | MIT | be-real-01, be-real-02, be-hardreal-02 |
 | [eslint/eslint](https://github.com/eslint/eslint) | MIT | be-real-03, be-real-04 |
+| [graphql/graphql-js](https://github.com/graphql/graphql-js) | MIT | be-hardreal-01 |
 
 Each task's SOURCE.md names the pull request, the issue and the authors of
 the change. The issue texts are their authors', quoted for evaluation with

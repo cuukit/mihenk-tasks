@@ -1,0 +1,115 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 816e12d..59dee05 100644
+--- a/README.md
++++ b/README.md
+@@ -25,3 +25,4 @@ The endpoints and the shape of what they return are in
+ | `SHOP_API_KEYS` | the two dev keys | `key:clientId:role,...` |
+ | `SHOP_TAX_RATE_BPS` | 800 | tax rate in basis points (800 = 8%) |
+ | `SHOP_LOG_REQUESTS` | off | `1` logs one JSON line per request to stderr |
++| `SHOP_DELIVERY_BUSINESS_DAYS` | 5 | business days from order to promised delivery |
+diff --git a/docs/api.md b/docs/api.md
+index b7f071e..e477c94 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -57,6 +57,7 @@ never returned.
+ | `shippedAt`, `trackingNumber` | | once shipped |
+ | `deliveredAt` | ISO date-time | once delivered |
+ | `cancelledAt`, `cancelledBy` | | once cancelled; `cancelledBy` is the API client |
++| `promisedDeliveryDate` | `YYYY-MM-DD` | set when the order is placed: that UTC day plus `SHOP_DELIVERY_BUSINESS_DAYS` business days (Mon-Fri) |
+ 
+ ## Finance export
+ 
+diff --git a/src/config.js b/src/config.js
+index 0051937..ed0e088 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -16,6 +16,9 @@ const DEFAULTS = {
+     shippingFlatCents: 499,
+     freeShippingOverCents: 5000,
+   },
++  // The delivery date promised to the customer: this many business days after
++  // the day the order is placed (UTC).
++  delivery: { businessDays: 5 },
+   bodyLimitBytes: 1_000_000,
+   logRequests: false,
+ };
+@@ -27,6 +30,10 @@ export function loadConfig(env = process.env) {
+   if (env.SHOP_TAX_RATE_BPS !== undefined) {
+     config.pricing.taxRateBps = toInt(env.SHOP_TAX_RATE_BPS, DEFAULTS.pricing.taxRateBps);
+   }
++  if (env.SHOP_DELIVERY_BUSINESS_DAYS !== undefined) {
++    const days = toInt(env.SHOP_DELIVERY_BUSINESS_DAYS, DEFAULTS.delivery.businessDays);
++    config.delivery.businessDays = days < 0 ? DEFAULTS.delivery.businessDays : days;
++  }
+   config.logRequests = env.SHOP_LOG_REQUESTS === '1';
+   return config;
+ }
+diff --git a/src/serializers/order.js b/src/serializers/order.js
+index 1ba02b3..36c9742 100644
+--- a/src/serializers/order.js
++++ b/src/serializers/order.js
+@@ -21,6 +21,7 @@ export const ORDER_FIELDS = [
+   'deliveredAt',
+   'cancelledAt',
+   'cancelledBy',
++  'promisedDeliveryDate',
+ ];
+ 
+ const ITEM_FIELDS = ['productId', 'sku', 'name', 'quantity', 'unitPriceCents', 'lineTotalCents'];
+diff --git a/src/services/orderService.js b/src/services/orderService.js
+index 358dd29..89e3085 100644
+--- a/src/services/orderService.js
++++ b/src/services/orderService.js
+@@ -2,6 +2,7 @@ import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError, Valid
+ import { assertTransition, ORDER_STATUSES } from '../orders/lifecycle.js';
+ import { riskScoreFor } from '../orders/risk.js';
+ import { computeTotals, lineTotalCents } from '../pricing/totals.js';
++import { addBusinessDays } from '../util/dates.js';
+ import { paginate } from '../util/pagination.js';
+ import { holdSchema, noteSchema, orderSchema, paymentSchema, shipmentSchema } from '../validation/orderSchema.js';
+ import { validate } from '../validation/schema.js';
+@@ -62,13 +63,16 @@ export function createOrderService({ repos, clock, config, inventory }) {
+       const items = lines.map((line) => ({ ...line, lineTotalCents: lineTotalCents(line) }));
+       inventory.reserve(lines);
+ 
+-      const now = clock.now().toISOString();
++      const placedAt = clock.now();
++      const now = placedAt.toISOString();
+       return repos.orders.insert({
+         id: repos.orders.newId(),
+         customerEmail: data.customerEmail,
+         status: 'pending',
+         items,
+         ...totals,
++        // Fixed when the order is placed: what we promised does not move.
++        promisedDeliveryDate: addBusinessDays(placedAt, config.delivery.businessDays),
+         riskScore: riskScoreFor({ customerEmail: data.customerEmail, items, totalCents: totals.totalCents }),
+         internalNote: null,
+         createdAt: now,
+diff --git a/src/util/dates.js b/src/util/dates.js
+new file mode 100644
+index 0000000..63e0d1b
+--- /dev/null
++++ b/src/util/dates.js
+@@ -0,0 +1,20 @@
++// Calendar arithmetic on UTC dates. Business days are Monday to Friday; the
++// shop does not track public holidays yet.
++
++export function isoDate(date) {
++  return date.toISOString().slice(0, 10);
++}
++
++// The date `days` business days after `date`'s UTC calendar day, as
++// YYYY-MM-DD. Each step moves to the next day and counts it only if it is a
++// weekday, so a Saturday plus one business day is the Monday after.
++export function addBusinessDays(date, days) {
++  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
++  let left = days;
++  while (left > 0) {
++    day.setUTCDate(day.getUTCDate() + 1);
++    const weekday = day.getUTCDay();
++    if (weekday !== 0 && weekday !== 6) left -= 1;
++  }
++  return isoDate(day);
++}

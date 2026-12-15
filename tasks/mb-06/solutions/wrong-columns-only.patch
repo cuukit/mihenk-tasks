@@ -1,0 +1,14 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/exports/ordersCsv.js b/src/exports/ordersCsv.js
+index 5d6682d..0df12dc 100644
+--- a/src/exports/ordersCsv.js
++++ b/src/exports/ordersCsv.js
+@@ -11,6 +11,8 @@ export const COLUMNS = [
+   { header: 'items', value: (order) => order.items.reduce((sum, item) => sum + item.quantity, 0) },
+   { header: 'subtotal', value: (order) => decimal(order.subtotalCents) },
+   { header: 'total', value: (order) => decimal(order.totalCents) },
++  { header: 'shipping', value: (order) => decimal(order.shippingCents) },
++  { header: 'tax', value: (order) => decimal(order.taxCents) },
+ ];
+ 
+ export function csvField(value) {

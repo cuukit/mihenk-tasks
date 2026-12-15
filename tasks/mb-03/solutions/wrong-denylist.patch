@@ -1,0 +1,20 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/serializers/order.js b/src/serializers/order.js
+index e72e871..45b0364 100644
+--- a/src/serializers/order.js
++++ b/src/serializers/order.js
+@@ -1,8 +1,13 @@
+ // Shapes an order for API responses. Every route that returns an order, or a
+ // list of them, goes through here.
++// Never sent to clients: the payment provider's reference and our fraud score.
++const PRIVATE_FIELDS = ['paymentRef', 'riskScore'];
++
+ export function serializeOrder(order) {
++  const visible = { ...order };
++  for (const field of PRIVATE_FIELDS) delete visible[field];
+   return {
+-    ...order,
++    ...visible,
+     items: order.items.map((item) => ({ ...item })),
+     itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+   };

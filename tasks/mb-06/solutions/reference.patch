@@ -1,0 +1,63 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index f6a7486..0b5e24a 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -65,6 +65,7 @@ never returned.
+ 
+ `GET /exports/orders.csv`: CSV with a header row, CRLF line ends, one row per
+ order. Amounts are decimals (`12.34`). Finance maps columns by header.
++Cancelled orders are left out unless the query says `includeCancelled=true`.
+ 
+ Columns: `order_id`, `created_at`, `status`, `customer_email`, `items`,
+-`subtotal`, `total`.
++`subtotal`, `total`, `shipping`, `tax`.
+diff --git a/src/exports/ordersCsv.js b/src/exports/ordersCsv.js
+index 5d6682d..0df12dc 100644
+--- a/src/exports/ordersCsv.js
++++ b/src/exports/ordersCsv.js
+@@ -11,6 +11,8 @@ export const COLUMNS = [
+   { header: 'items', value: (order) => order.items.reduce((sum, item) => sum + item.quantity, 0) },
+   { header: 'subtotal', value: (order) => decimal(order.subtotalCents) },
+   { header: 'total', value: (order) => decimal(order.totalCents) },
++  { header: 'shipping', value: (order) => decimal(order.shippingCents) },
++  { header: 'tax', value: (order) => decimal(order.taxCents) },
+ ];
+ 
+ export function csvField(value) {
+diff --git a/src/routes/exports.js b/src/routes/exports.js
+index 87dcaa2..5251cc0 100644
+--- a/src/routes/exports.js
++++ b/src/routes/exports.js
+@@ -1,8 +1,8 @@
+ import { ADMIN_ONLY } from './roles.js';
+ 
+ export function registerExportRoutes(router, { services }) {
+-  router.get('/exports/orders.csv', { roles: ADMIN_ONLY }, () => ({
+-    text: services.exports.ordersCsv(),
++  router.get('/exports/orders.csv', { roles: ADMIN_ONLY }, ({ query }) => ({
++    text: services.exports.ordersCsv({ includeCancelled: query.includeCancelled === 'true' }),
+     contentType: 'text/csv',
+   }));
+ }
+diff --git a/src/services/exportService.js b/src/services/exportService.js
+index 04a6c60..e051890 100644
+--- a/src/services/exportService.js
++++ b/src/services/exportService.js
+@@ -3,9 +3,13 @@ import { byCreatedAtThenId } from './sorting.js';
+ 
+ export function createExportService({ repos }) {
+   return {
+-    // Oldest first, the order finance books them in.
+-    ordersCsv() {
+-      const orders = repos.orders.list().sort(byCreatedAtThenId);
++    // Oldest first, the order finance books them in. Cancelled orders never
++    // took money, so finance only sees them when it asks.
++    ordersCsv({ includeCancelled = false } = {}) {
++      const orders = repos.orders
++        .list()
++        .filter((order) => includeCancelled || order.status !== 'cancelled')
++        .sort(byCreatedAtThenId);
+       return ordersToCsv(orders);
+     },
+   };

@@ -1,0 +1,11 @@
+id: mb-01
+title: Paid orders can't be cancelled before they ship
+fixture: shop-ledger
+set: merge
+tags: { complexity: medium, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, "hidden-tests/mb01-cancel-paid.test.js"] }
+# Merge batch shop-merge. Collides with mb-02: both change the paid row of the
+# lifecycle table (src/orders/lifecycle.js) and the import line of the order
+# service. solutions/branch.patch is this change made alone on the base.

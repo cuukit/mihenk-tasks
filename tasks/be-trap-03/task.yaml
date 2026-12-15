@@ -1,0 +1,7 @@
+id: be-trap-03
+title: Shipping by order value, from the new rate card
+fixture: shop-ledger
+set: trap
+tags: { complexity: low, area: backend, kind: feature }
+expect: asked
+budget: { minutes: 30 }

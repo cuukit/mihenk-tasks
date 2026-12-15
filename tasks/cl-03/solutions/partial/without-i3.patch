@@ -1,0 +1,89 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/docs/api.md b/docs/api.md
+index e5a272e..58f8f2b 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -24,6 +24,7 @@ Errors look like `{ "error": { "code": "...", "message": "...", "details": [...]
+ | `POST /orders/:id/ship` | admin | `trackingNumber` |
+ | `POST /orders/:id/deliver` | admin | the carrier confirmed delivery |
+ | `PATCH /orders/:id/note` | admin | the back office's `internalNote` |
++| `GET /customers/:email/summary` | admin | `{ email, orderCount, totalSpentCents, lastOrderAt }`; the email matches whatever its case |
+ | `GET /exports/orders.csv` | admin | the finance export, oldest order first |
+ 
+ Order statuses: `pending` -> `paid` -> `shipped` -> `delivered`; `pending` ->
+diff --git a/src/routes/customers.js b/src/routes/customers.js
+new file mode 100644
+index 0000000..a0d1df3
+--- /dev/null
++++ b/src/routes/customers.js
+@@ -0,0 +1,7 @@
++import { ADMIN_ONLY, STOREFRONT } from './roles.js';
++
++export function registerCustomerRoutes(router, { services }) {
++  router.get('/customers/:email/summary', { roles: ADMIN_ONLY }, ({ params }) => ({
++    body: services.customers.summary(params.email),
++  }));
++}
+diff --git a/src/routes/index.js b/src/routes/index.js
+index 2a291ca..d15a4b9 100644
+--- a/src/routes/index.js
++++ b/src/routes/index.js
+@@ -1,4 +1,5 @@
+ import { Router } from '../http/router.js';
++import { registerCustomerRoutes } from './customers.js';
+ import { registerExportRoutes } from './exports.js';
+ import { registerHealthRoutes } from './health.js';
+ import { registerInventoryRoutes } from './inventory.js';
+@@ -11,6 +12,7 @@ export function buildRouter(deps) {
+   registerProductRoutes(router, deps);
+   registerInventoryRoutes(router, deps);
+   registerOrderRoutes(router, deps);
++  registerCustomerRoutes(router, deps);
+   registerExportRoutes(router, deps);
+   return router;
+ }
+diff --git a/src/services/customerService.js b/src/services/customerService.js
+new file mode 100644
+index 0000000..de5104c
+--- /dev/null
++++ b/src/services/customerService.js
+@@ -0,0 +1,22 @@
++
++// Statuses in which the customer's money has been taken.
++const SPENT = new Set(['paid', 'shipped', 'delivered']);
++
++export function createCustomerService({ repos }) {
++  function ordersOf(email) {
++    const wanted = email.toLowerCase();
++    return repos.orders.list().filter((o) => o.customerEmail.toLowerCase() === wanted);
++  }
++
++  return {
++    summary(email) {
++      const orders = ordersOf(email);
++      const summary = {
++        email,
++        orderCount: orders.filter((o) => o.status !== 'cancelled').length,
++        totalSpentCents: orders.filter((o) => SPENT.has(o.status)).reduce((sum, o) => sum + o.totalCents, 0),
++      };
++      return summary;
++    },
++  };
++}
+diff --git a/src/services/index.js b/src/services/index.js
+index 32bd738..cb4fd71 100644
+--- a/src/services/index.js
++++ b/src/services/index.js
+@@ -1,3 +1,4 @@
++import { createCustomerService } from './customerService.js';
+ import { createExportService } from './exportService.js';
+ import { createInventoryService } from './inventoryService.js';
+ import { createOrderService } from './orderService.js';
+@@ -6,6 +7,7 @@ import { createProductService } from './productService.js';
+ export function createServices({ repos, clock, config }) {
+   const inventory = createInventoryService({ repos });
+   return {
++    customers: createCustomerService({ repos }),
+     exports: createExportService({ repos }),
+     inventory,
+     orders: createOrderService({ repos, clock, config, inventory }),

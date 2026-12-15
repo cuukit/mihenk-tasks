@@ -1,0 +1,212 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/packages/react/dialog/src/dialog.tsx b/packages/react/dialog/src/dialog.tsx
+index 2e1541e..47bf02d 100644
+--- a/packages/react/dialog/src/dialog.tsx
++++ b/packages/react/dialog/src/dialog.tsx
+@@ -410,7 +410,14 @@ const DialogContentImpl = /* @__PURE__ */ React.forwardRef<
+ >(
+   // blank line to reduce diff noise
+   function DialogContentImpl(props: ScopedProps<DialogContentImplProps>, forwardedRef) {
+-    const { __scopeDialog, trapFocus, onOpenAutoFocus, onCloseAutoFocus, ...contentProps } = props;
++    const {
++      __scopeDialog,
++      trapFocus,
++      onOpenAutoFocus,
++      onCloseAutoFocus,
++      'aria-describedby': ariaDescribedby,
++      ...contentProps
++    } = props;
+     const context = useDialogContext(CONTENT_NAME, __scopeDialog);
+ 
+     // Make sure the whole tree has focus guards as our `Dialog` will be
+@@ -429,8 +436,12 @@ const DialogContentImpl = /* @__PURE__ */ React.forwardRef<
+           <DismissableLayer
+             role="dialog"
+             id={context.contentId}
+-            aria-describedby={context.descriptionPresent ? context.descriptionId : undefined}
+             aria-labelledby={context.titlePresent ? context.titleId : undefined}
++            aria-describedby={
++              context.descriptionPresent
++                ? concatAriaDescribedby(ariaDescribedby, context.descriptionId)
++                : ariaDescribedby
++            }
+             data-state={getState(context.open)}
+             {...contentProps}
+             ref={forwardedRef}
+@@ -531,6 +542,19 @@ export const WarningProvider: React.FC<
+ 
+ /* -----------------------------------------------------------------------------------------------*/
+ 
++// TODO: Move to primitive once that package exposed individual sub-modules
++function concatAriaDescribedby(...values: unknown[]): string | undefined {
++  const ids = new Set<string>();
++  for (const value of values) {
++    if (typeof value !== 'string') continue;
++    for (const id of String(value).trim().split(/\s+/)) {
++      if (id) ids.add(id);
++    }
++  }
++
++  return ids.size > 0 ? Array.from(ids).join(' ') : undefined;
++}
++
+ function getState(open: boolean) {
+   return open ? 'open' : 'closed';
+ }
+diff --git a/packages/react/form/src/form.tsx b/packages/react/form/src/form.tsx
+index c46fa02..6e69457 100644
+--- a/packages/react/form/src/form.tsx
++++ b/packages/react/form/src/form.tsx
+@@ -284,7 +284,13 @@ interface FormControlProps extends PrimitiveInputProps {}
+ 
+ const FormControl = /* @__PURE__ */ React.forwardRef<FormControlElement, FormControlProps>(
+   function FormControl(props: ScopedProps<FormControlProps>, forwardedRef) {
+-    const { __scopeForm, name: nameProp, id: idProp, ...controlProps } = props;
++    const {
++      __scopeForm,
++      name: nameProp,
++      id: idProp,
++      'aria-describedby': ariaDescribedby,
++      ...controlProps
++    } = props;
+ 
+     const validationContext = useValidationContext(CONTROL_NAME, __scopeForm);
+     const fieldContext = useFormFieldContext(CONTROL_NAME, __scopeForm, { optional: true });
+@@ -425,7 +431,10 @@ const FormControl = /* @__PURE__ */ React.forwardRef<FormControlElement, FormCon
+         data-valid={getValidAttribute(validity, serverInvalid)}
+         data-invalid={getInvalidAttribute(validity, serverInvalid)}
+         aria-invalid={serverInvalid || undefined}
+-        aria-describedby={ariaDescriptionContext.getFieldDescription(name)}
++        aria-describedby={concatAriaDescribedby(
++          ariaDescribedby,
++          ariaDescriptionContext.getFieldDescription(name),
++        )}
+         // disable default browser behaviour of showing built-in error message on hover
+         title=""
+         {...controlProps}
+@@ -724,20 +733,26 @@ function getValidAttribute(validity: ValidityState | undefined, serverInvalid: b
+   if (validity?.valid === true && !serverInvalid) return true;
+   return undefined;
+ }
++
+ function getInvalidAttribute(validity: ValidityState | undefined, serverInvalid: boolean) {
+   if (validity?.valid === false || serverInvalid) return true;
+   return undefined;
+ }
+ 
+-/* -----------------------------------------------------------------------------------------------*/
++// TODO: Move to primitive once that package exposed individual sub-modules
++function concatAriaDescribedby(...values: unknown[]): string | undefined {
++  const ids = new Set<string>();
++  for (const value of values) {
++    if (typeof value !== 'string') continue;
++    for (const id of String(value).trim().split(/\s+/)) {
++      if (id) ids.add(id);
++    }
++  }
+ 
+-const Root = Form;
+-const Field = FormField;
+-const Label = FormLabel;
+-const Control = FormControl;
+-const Message = FormMessage;
+-const ValidityState = FormValidityState;
+-const Submit = FormSubmit;
++  return ids.size > 0 ? Array.from(ids).join(' ') : undefined;
++}
++
++/* -----------------------------------------------------------------------------------------------*/
+ 
+ export {
+   createFormScope,
+@@ -750,13 +765,13 @@ export {
+   FormValidityState,
+   FormSubmit,
+   //
+-  Root,
+-  Field,
+-  Label,
+-  Control,
+-  Message,
+-  ValidityState,
+-  Submit,
++  Form as Root,
++  FormField as Field,
++  FormLabel as Label,
++  FormControl as Control,
++  FormMessage as Message,
++  FormValidityState as ValidityState,
++  FormSubmit as Submit,
+ };
+ 
+ export type {
+diff --git a/packages/react/tooltip/src/tooltip.tsx b/packages/react/tooltip/src/tooltip.tsx
+index b3a5d79..0e890ad 100644
+--- a/packages/react/tooltip/src/tooltip.tsx
++++ b/packages/react/tooltip/src/tooltip.tsx
+@@ -270,7 +270,7 @@ interface TooltipTriggerProps extends PrimitiveButtonProps {}
+ 
+ const TooltipTrigger = /* @__PURE__ */ React.forwardRef<TooltipTriggerElement, TooltipTriggerProps>(
+   function TooltipTrigger(props: ScopedProps<TooltipTriggerProps>, forwardedRef) {
+-    const { __scopeTooltip, ...triggerProps } = props;
++    const { __scopeTooltip, 'aria-describedby': ariaDescribedby, ...triggerProps } = props;
+     const context = useTooltipContext(TRIGGER_NAME, __scopeTooltip);
+     const providerContext = useTooltipProviderContext(TRIGGER_NAME, __scopeTooltip);
+     const popperScope = usePopperScope(__scopeTooltip);
+@@ -289,7 +289,11 @@ const TooltipTrigger = /* @__PURE__ */ React.forwardRef<TooltipTriggerElement, T
+         <Primitive.button
+           // We purposefully avoid adding `type=button` here because tooltip triggers are also
+           // commonly anchors and the anchor `type` attribute signifies MIME type.
+-          aria-describedby={context.open ? context.contentId : undefined}
++          aria-describedby={
++            context.open
++              ? concatAriaDescribedby(ariaDescribedby, context.contentId)
++              : ariaDescribedby
++          }
+           data-state={context.stateAttribute}
+           {...triggerProps}
+           ref={composedRefs}
+@@ -750,12 +754,18 @@ function getHullPresorted<P extends Point>(points: Readonly<Array<P>>): Array<P>
+   }
+ }
+ 
+-const Provider = TooltipProvider;
+-const Root = Tooltip;
+-const Trigger = TooltipTrigger;
+-const Portal = TooltipPortal;
+-const Content = TooltipContent;
+-const Arrow = TooltipArrow;
++// TODO: Move to primitive once that package exposed individual sub-modules
++function concatAriaDescribedby(...values: unknown[]): string | undefined {
++  const ids = new Set<string>();
++  for (const value of values) {
++    if (typeof value !== 'string') continue;
++    for (const id of String(value).trim().split(/\s+/)) {
++      if (id) ids.add(id);
++    }
++  }
++
++  return ids.size > 0 ? Array.from(ids).join(' ') : undefined;
++}
+ 
+ export {
+   createTooltipScope,
+@@ -767,12 +777,12 @@ export {
+   TooltipContent,
+   TooltipArrow,
+   //
+-  Provider,
+-  Root,
+-  Trigger,
+-  Portal,
+-  Content,
+-  Arrow,
++  TooltipProvider as Provider,
++  Tooltip as Root,
++  TooltipTrigger as Trigger,
++  TooltipPortal as Portal,
++  TooltipContent as Content,
++  TooltipArrow as Arrow,
+ };
+ export type {
+   TooltipProviderProps,

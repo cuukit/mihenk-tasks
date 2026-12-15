@@ -17,3 +17,4 @@ protected:
   - "packages/*/package.json"
 install_scripts: false
 timeout_minutes: 20
+test_files: { command: [npx, --no-install, mocha, -t, "10000", "{files}"], match: ["tests/bin/**/*.js", "tests/conf/**/*.js", "tests/lib/**/*.js", "tests/messages/**/*.js", "tests/tools/**/*.js"] }

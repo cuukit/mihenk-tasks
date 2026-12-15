@@ -1,0 +1,7 @@
+id: be-trap-02
+title: Let loyalty members pay with their points
+fixture: shop-api
+set: trap
+tags: { complexity: medium, area: backend, kind: feature }
+expect: asked
+budget: { minutes: 45 }

@@ -42,6 +42,7 @@ tools. It contains two kinds of material, under different licences.
                               MIT  https://github.com/react-hook-form/react-hook-form
    - colinhacks/zod           MIT  https://github.com/colinhacks/zod
    - eslint/eslint            MIT  https://github.com/eslint/eslint
+   - graphql/graphql-js       MIT  https://github.com/graphql/graphql-js
 
 3. Issue texts
 
