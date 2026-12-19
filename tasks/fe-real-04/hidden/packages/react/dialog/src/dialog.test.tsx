@@ -233,7 +233,7 @@ describe('aria-labelledby / aria-describedby references', () => {
     expect(content).toHaveAttribute('aria-labelledby', 'custom-title');
   });
 
-  it('should update the `Title` reference when its custom id changes or is removed', () => {
+  it('should update the `Title` reference when its custom id changes', () => {
     const Test = ({ titleId }: { titleId?: string }) => (
       <Dialog.Root defaultOpen>
         <Dialog.Content>
@@ -251,10 +251,6 @@ describe('aria-labelledby / aria-describedby references', () => {
     rendered.rerender(<Test titleId="second-title" />);
     expect(title).toHaveAttribute('id', 'second-title');
     expect(content).toHaveAttribute('aria-labelledby', 'second-title');
-
-    rendered.rerender(<Test titleId={undefined} />);
-    expect(title.id).toBeTruthy();
-    expect(content).toHaveAttribute('aria-labelledby', title.id);
   });
 
   it('should reference a `Description` with a custom id', () => {
@@ -272,7 +268,7 @@ describe('aria-labelledby / aria-describedby references', () => {
     expect(content).toHaveAttribute('aria-describedby', 'custom-description');
   });
 
-  it('should update the `Description` reference when its custom id changes or is removed', () => {
+  it('should update the `Description` reference when its custom id changes', () => {
     const Test = ({ descriptionId }: { descriptionId?: string }) => (
       <Dialog.Root defaultOpen>
         <Dialog.Content>
@@ -291,10 +287,6 @@ describe('aria-labelledby / aria-describedby references', () => {
     rendered.rerender(<Test descriptionId="second-description" />);
     expect(description).toHaveAttribute('id', 'second-description');
     expect(content).toHaveAttribute('aria-describedby', 'second-description');
-
-    rendered.rerender(<Test descriptionId={undefined} />);
-    expect(description.id).toBeTruthy();
-    expect(content).toHaveAttribute('aria-describedby', description.id);
   });
 
   it('should keep custom id references across React strict mode remounts', () => {

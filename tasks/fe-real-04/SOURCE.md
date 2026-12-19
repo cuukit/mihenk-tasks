@@ -18,7 +18,7 @@ fix: 1f8ef1482ab675315ac2362d56122dc3c3d4881a
 
 ## Tests
 
-Hidden: `packages/react/dialog/src/dialog.test.tsx`. Kept 6 fail-to-pass tests: custom id on Content (aria-controls), on Title, on Description, Title/Description id changed then removed, strict-mode remount. Dropped 4 upstream tests that assert behaviour the issue does not ask for: empty-string id fallback, several Descriptions referenced together with unique ids, merging a consumer `aria-describedby` with several custom Description ids, removing only one of several Descriptions. Edited: in the two id-change tests, dropped `expect(…id).not.toBe('second-…')` after the id prop is removed (whether the element keeps the old id is not settled); the tests still require a non-empty id that the reference follows.
+Hidden: `packages/react/dialog/src/dialog.test.tsx`. Kept 6 fail-to-pass tests: custom id on Content (aria-controls), on Title, on Description, Title/Description id changed, strict-mode remount. Dropped 4 upstream tests that assert behaviour the issue does not ask for: empty-string id fallback, several Descriptions referenced together with unique ids, merging a consumer `aria-describedby` with several custom Description ids, removing only one of several Descriptions. Edited: the two id-change tests end after the id changes (the removal step was dropped on 2026-12-19, see below).
 
 ## Issue text
 
@@ -31,3 +31,9 @@ Haiku 2/3 and Sonnet 1/2 (failures left the element with an empty id after the c
 ## Review of 2026-12-10
 
 Every hidden assertion was checked against the issue, the maintainer note and the base. The note is verbatim from PR #4210's description (checked on 2026-12-10). An element with an `id` prop must be referenced by that id (the note); an element without one is referenced by its generated id (the base's behaviour). So the id-change and id-removal steps are settled: each state is one of the two. The strict-mode test checks the same references. No test was changed.
+
+## Review of 2026-12-19: the removal step dropped
+
+The two tests "should update the `Title`/`Description` reference when its custom id changes or is removed" also re-rendered with `id={undefined}` and required a non-empty id on the element that `aria-labelledby`/`aria-describedby` points to. Neither issue #3579, the other issue the PR closes (#3007), the PR description nor the fix's commit message speaks of removing a custom id (checked on 2026-12-19 with `gh`): they speak only of elements that have an `id` prop. The 2026-12-10 review read the removal case as settled by the base's behaviour for an element without an id, but that is an inference about a transition the issue never describes, and the blind failures recorded above failed exactly that step. So the removal step was dropped from both tests (now "… when its custom id changes"); the change step (first id, then a second id, each referenced) is kept and still fails at the base. Nothing was added to issue.md. The calibration above was measured with the old tests; under the narrowed ones the recorded failures would likely have passed, so this task is probably easier than the figures say.
+
+Re-validated after the narrowing (`validate --jobs 1`, 2026-12-19): "✓ fe-real-04 (real, dev) in 174.9 s", every check passed, no warnings; base fails hidden, the reference passes 3 times, the wrong patch fails hidden.
