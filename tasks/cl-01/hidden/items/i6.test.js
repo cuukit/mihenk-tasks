@@ -8,7 +8,7 @@ const rows = doc.split('\n').filter((line) => line.startsWith('|'));
 const row = (pattern) => rows.find((line) => pattern.test(line));
 
 test('the GET /orders row of docs/api.md lists the new parameters', () => {
-  const line = row(/^\|\s*`GET \/orders[?`]/);
+  const line = row(/^\|\s*`?GET \/orders(\?|`|\s|\|)/);
   assert.ok(line, 'no GET /orders row');
   for (const name of ['from', 'to', 'sku', 'sort']) {
     assert.match(line, new RegExp(`\\b${name}\\b`), `GET /orders row does not mention ${name}`);
