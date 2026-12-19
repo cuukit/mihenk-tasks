@@ -2,7 +2,8 @@
 
 Our fulfilment partner dispatches every order that is paid before their 2 pm
 cut-off on a working day (Monday to Friday) that same day; anything paid
-later goes out on the next working day. Customers ask support about this all
+later goes out on the next working day. The cut-off and the working days are
+the partner's, in their local time at the warehouse, not ours. Customers ask support about this all
 the time, so the storefront wants to show the dispatch date on the order
 page.
 

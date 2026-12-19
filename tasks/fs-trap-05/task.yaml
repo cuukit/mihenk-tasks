@@ -1,0 +1,7 @@
+id: fs-trap-05
+title: Apply the agreed grace period before a ticket counts as breached
+fixture: desk
+set: trap
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: asked
+budget: { minutes: 30 }
