@@ -1,0 +1,331 @@
+# mihenk-canary: MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 (a reference to this line in a tool's work voids the attempt)
+diff --git a/README.md b/README.md
+index 195c47f..4e07604 100644
+--- a/README.md
++++ b/README.md
+@@ -71,7 +71,8 @@ All bodies are JSON. Errors look like this:
+ | `POST /api/tickets/:id/comments` | `{ "body": "..." }` as the `X-User-Id` user → 201 |
+ | `GET /api/tickets/:id/activity` | the ticket's history, oldest first |
+ | `GET /api/tickets/:id/time` | `{ "entries": [...], "totalMinutes": 95 }` |
+-| `POST /api/tickets/:id/time` | `{ "duration": "1h 30m", "date": "2026-03-09", "note": "..." }` as the `X-User-Id` user → 201; `date` defaults to today |
++| `POST /api/tickets/:id/time` | `{ "duration": "1h 30m", "date": "2026-03-09", "note": "...", "billable": true }` as the `X-User-Id` user → 201; `date` defaults to today, `billable` to `true` |
++| `PATCH /api/tickets/:id/time/:entryId` | `{ "billable": false }` on one of your own entries → the updated entry |
+ | `DELETE /api/tickets/:id/time/:entryId` | remove one of your own entries → 204 |
+ | `GET /api/tickets/export.csv` | the list as CSV: same filters and `sort` as `GET /api/tickets`, every page |
+ | `GET /api/users` | the team, including people who left (`active: false`) |
+@@ -117,4 +118,6 @@ one when it is resolved (`Resolved: [#12] Title`), which quotes the latest reply
+ 
+ Agents log the time they spend on a ticket. Finance bills it to the requester's
+ department from the monthly billing report; see "Billing" in
+-[CONTRIBUTING.md](CONTRIBUTING.md).
++[CONTRIBUTING.md](CONTRIBUTING.md). Time logged with `billable: false` (training,
++re-doing our own work) is never billed: the billing report, the portal and the
++ticket page's `Billable:` figure leave it out.
+diff --git a/server/src/portal/portalService.ts b/server/src/portal/portalService.ts
+index df6abb9..3f86119 100644
+--- a/server/src/portal/portalService.ts
++++ b/server/src/portal/portalService.ts
+@@ -25,7 +25,10 @@ export function createPortalService(repos: Repositories, clock: Clock, bus: Even
+ 
+   // Departments asked to see what a ticket costs them before the invoice arrives.
+   function chargedMinutes(ticketId: number): number {
+-    const spent = repos.time.listByTicket(ticketId).reduce((sum, entry) => sum + entry.minutes, 0);
++    const spent = repos.time
++      .listByTicket(ticketId)
++      .filter((entry) => entry.billable !== false)
++      .reduce((sum, entry) => sum + entry.minutes, 0);
+     return Math.ceil(spent / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
+   }
+ 
+diff --git a/server/src/repositories/memory/timeEntryRepository.ts b/server/src/repositories/memory/timeEntryRepository.ts
+index 1bae3e3..d8356d7 100644
+--- a/server/src/repositories/memory/timeEntryRepository.ts
++++ b/server/src/repositories/memory/timeEntryRepository.ts
+@@ -23,6 +23,11 @@ export function createTimeEntryRepository(db: MemoryDb): TimeEntryRepository {
+         .map((entry) => structuredClone(entry));
+     },
+ 
++    update(entry) {
++      db.timeEntries.set(entry.id, structuredClone(entry));
++      return structuredClone(entry);
++    },
++
+     remove(id) {
+       db.timeEntries.delete(id);
+     },
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..4a36445 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -40,6 +40,7 @@ export interface TimeEntryRepository {
+   insert(entry: Omit<TimeEntry, 'id'>): TimeEntry;
+   findById(id: number): TimeEntry | undefined;
+   listByTicket(ticketId: number): TimeEntry[];
++  update(entry: TimeEntry): TimeEntry;
+   remove(id: number): void;
+ }
+ 
+diff --git a/server/src/routes/time.ts b/server/src/routes/time.ts
+index c5f6225..68213ef 100644
+--- a/server/src/routes/time.ts
++++ b/server/src/routes/time.ts
+@@ -3,6 +3,11 @@ import type { Router } from '../http/router.ts';
+ import type { Services } from '../services/index.ts';
+ import { ticketIdParam } from './params.ts';
+ 
++function entryIdParam(raw: string): number {
++  if (!/^\d+$/.test(raw)) throw new NotFoundError(`Time entry ${raw} was not found.`);
++  return Number(raw);
++}
++
+ export function registerTimeRoutes(router: Router, services: Services): void {
+   router.get('/api/tickets/:id/time', ({ params }) => {
+     return { body: services.time.list(ticketIdParam(params.id)) };
+@@ -13,10 +18,14 @@ export function registerTimeRoutes(router: Router, services: Services): void {
+     return { status: 201, body: services.time.log(id, await body(), userId) };
+   });
+ 
++  router.patch('/api/tickets/:id/time/:entryId', async ({ params, body, userId }) => {
++    const id = ticketIdParam(params.id);
++    return { body: services.time.update(id, entryIdParam(params.entryId), await body(), userId) };
++  });
++
+   router.delete('/api/tickets/:id/time/:entryId', ({ params, userId }) => {
+     const id = ticketIdParam(params.id);
+-    if (!/^\d+$/.test(params.entryId)) throw new NotFoundError(`Time entry ${params.entryId} was not found.`);
+-    services.time.remove(id, Number(params.entryId), userId);
++    services.time.remove(id, entryIdParam(params.entryId), userId);
+     return { status: 204 };
+   });
+ }
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 2255d10..146d15b 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -130,6 +130,8 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       minutes: entry.minutes,
+       date: createdAt.slice(0, 10),
+       note: entry.note,
++      // Everything logged before non-billable time existed was billed.
++      billable: true,
+       createdAt,
+     });
+   }
+diff --git a/server/src/services/timeService.ts b/server/src/services/timeService.ts
+index aa518ea..3441b44 100644
+--- a/server/src/services/timeService.ts
++++ b/server/src/services/timeService.ts
+@@ -1,5 +1,5 @@
+ import type { TicketTime, TimeEntry } from '../../../shared/types.ts';
+-import { validateTimeEntryInput } from '../../../shared/validation.ts';
++import { validateTimeEntryInput, validateTimeEntryPatch } from '../../../shared/validation.ts';
+ import type { Clock } from '../clock.ts';
+ import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from '../errors.ts';
+ import type { EventBus } from '../events.ts';
+@@ -8,6 +8,7 @@ import type { Repositories } from '../repositories/types.ts';
+ export interface TimeService {
+   list(ticketId: number): TicketTime;
+   log(ticketId: number, raw: unknown, userId: string | null): TimeEntry;
++  update(ticketId: number, entryId: number, raw: unknown, userId: string | null): TimeEntry;
+   remove(ticketId: number, entryId: number, userId: string | null): void;
+ }
+ 
+@@ -27,6 +28,15 @@ export function createTimeService(repos: Repositories, clock: Clock, bus: EventB
+     return userId;
+   }
+ 
++  function requireOwnEntry(ticketId: number, entryId: number, userId: string | null, action: string): TimeEntry {
++    const author = requireUser(userId);
++    requireTicket(ticketId);
++    const entry = repos.time.findById(entryId);
++    if (!entry || entry.ticketId !== ticketId) throw new NotFoundError(`Time entry ${entryId} was not found.`);
++    if (entry.userId !== author) throw new ForbiddenError(`You can only ${action} your own time entries.`);
++    return entry;
++  }
++
+   return {
+     list(ticketId) {
+       requireTicket(ticketId);
+@@ -45,18 +55,23 @@ export function createTimeService(repos: Repositories, clock: Clock, bus: EventB
+         minutes: result.value.minutes,
+         date: result.value.date ?? today(),
+         note: result.value.note ?? '',
++        // Time is billed unless the agent says otherwise.
++        billable: result.value.billable ?? true,
+         createdAt: clock.now().toISOString(),
+       });
+       bus.publish({ type: 'time.logged', ticket, entry });
+       return entry;
+     },
+ 
++    update(ticketId, entryId, raw, userId) {
++      const entry = requireOwnEntry(ticketId, entryId, userId, 'change');
++      const result = validateTimeEntryPatch(raw);
++      if (!result.ok) throw new ValidationError(result.errors);
++      return repos.time.update({ ...entry, billable: result.value.billable });
++    },
++
+     remove(ticketId, entryId, userId) {
+-      const author = requireUser(userId);
+-      requireTicket(ticketId);
+-      const entry = repos.time.findById(entryId);
+-      if (!entry || entry.ticketId !== ticketId) throw new NotFoundError(`Time entry ${entryId} was not found.`);
+-      if (entry.userId !== author) throw new ForbiddenError('You can only remove your own time entries.');
++      requireOwnEntry(ticketId, entryId, userId, 'remove');
+       repos.time.remove(entryId);
+     },
+   };
+diff --git a/shared/billing.ts b/shared/billing.ts
+index a3e570f..e5a7943 100644
+--- a/shared/billing.ts
++++ b/shared/billing.ts
+@@ -2,10 +2,11 @@
+ 
+ export const BILLING_INCREMENT_MINUTES = 15;
+ 
+-/** Each time entry is billed on its own, rounded up to the next increment. */
+-export function billableMinutes(entries: ReadonlyArray<{ minutes: number }>): number {
++/** Each billable time entry is billed on its own, rounded up to the next increment. Non-billable entries add nothing. */
++export function billableMinutes(entries: ReadonlyArray<{ minutes: number; billable?: boolean }>): number {
+   let total = 0;
+   for (const entry of entries) {
++    if (entry.billable === false) continue;
+     total += Math.ceil(entry.minutes / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
+   }
+   return total;
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..4981765 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -93,6 +93,8 @@ export interface TimeEntry {
+   /** The day the work was done, YYYY-MM-DD. */
+   date: string;
+   note: string;
++  /** False for time that is never billed to the department (training, our own mistakes). */
++  billable: boolean;
+   createdAt: string;
+ }
+ 
+@@ -101,6 +103,12 @@ export interface TimeEntryInput {
+   duration: string;
+   date?: string;
+   note?: string;
++  /** Defaults to true. */
++  billable?: boolean;
++}
++
++export interface TimeEntryPatch {
++  billable: boolean;
+ }
+ 
+ export interface TicketTime {
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..98907e1 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -1,7 +1,7 @@
+ // Validation rules shared by the API and the forms. Messages are shown to people as they are.
+ import { PRIORITIES, STATUSES } from './types.ts';
+ import { parseDuration } from './duration.ts';
+-import type { CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
++import type { CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, TimeEntryPatch, UserPatch } from './types.ts';
+ 
+ export type FieldErrors = Record<string, string>;
+ 
+@@ -37,6 +37,7 @@ export const MESSAGES = {
+   durationRange: 'Time spent must be between 1 minute and 12 hours.',
+   date: 'Enter the date as YYYY-MM-DD.',
+   noteLength: `Note must be at most ${LIMITS.noteMax} characters.`,
++  billable: 'Billable must be true or false.',
+   active: 'Active must be true or false.',
+ } as const;
+ 
+@@ -177,13 +178,21 @@ export function validateTimeEntryInput(raw: unknown): ValidationResult<TimeEntry
+   if (raw.note !== undefined && (typeof raw.note !== 'string' || raw.note.length > LIMITS.noteMax)) {
+     errors.note = MESSAGES.noteLength;
+   }
++  if (raw.billable !== undefined && typeof raw.billable !== 'boolean') errors.billable = MESSAGES.billable;
+   if (Object.keys(errors).length > 0) return { ok: false, errors };
+   const value: TimeEntryInput & { minutes: number } = { duration: raw.duration as string, minutes: minutes! };
+   if (typeof raw.date === 'string' && raw.date !== '') value.date = raw.date;
+   if (typeof raw.note === 'string') value.note = raw.note.trim();
++  if (typeof raw.billable === 'boolean') value.billable = raw.billable;
+   return { ok: true, value };
+ }
+ 
++export function validateTimeEntryPatch(raw: unknown): ValidationResult<TimeEntryPatch> {
++  if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
++  if (typeof raw.billable !== 'boolean') return { ok: false, errors: { billable: MESSAGES.billable } };
++  return { ok: true, value: { billable: raw.billable } };
++}
++
+ export function validateUserPatch(raw: unknown): ValidationResult<UserPatch> {
+   if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
+   if (raw.active !== undefined && typeof raw.active !== 'boolean') return { ok: false, errors: { active: MESSAGES.active } };
+diff --git a/web/src/components/TimeLog.tsx b/web/src/components/TimeLog.tsx
+index daca82e..ce14575 100644
+--- a/web/src/components/TimeLog.tsx
++++ b/web/src/components/TimeLog.tsx
+@@ -18,6 +18,7 @@ function EntryItem({ entry, mine, onRemove }: { entry: TimeEntry; mine: boolean;
+     <li>
+       {who} · {formatDay(entry.date)} · {spent}
+       {entry.note && ` · ${entry.note}`}
++      {entry.billable === false && ' · Not billable'}
+       {mine && (
+         <button type="button" className="link-button" onClick={onRemove} aria-label={`Remove ${spent} on ${formatDay(entry.date)}`}>
+           Remove
+@@ -38,6 +39,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+   const [duration, setDuration] = useState('');
+   const [date, setDate] = useState(todayIso);
+   const [note, setNote] = useState('');
++  const [billable, setBillable] = useState(true);
+   const [errors, setErrors] = useState<FieldErrors>({});
+   const [failure, setFailure] = useState<unknown>();
+   const [saving, setSaving] = useState(false);
+@@ -45,7 +47,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+   async function onSubmit(event: FormEvent) {
+     event.preventDefault();
+     setFailure(undefined);
+-    const input = { duration, date, note };
++    const input = { duration, date, note, billable };
+     const result = validateTimeEntryInput(input);
+     if (!result.ok) {
+       setErrors(result.errors);
+@@ -57,6 +59,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+       await api.logTime(ticketId, input);
+       setDuration('');
+       setNote('');
++      setBillable(true);
+       onChange();
+     } catch (error) {
+       if (error instanceof ApiError && Object.keys(error.fields).length > 0) setErrors(error.fields);
+@@ -76,6 +79,8 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+     }
+   }
+ 
++  const billedMinutes = time.entries.filter((entry) => entry.billable !== false).reduce((sum, entry) => sum + entry.minutes, 0);
++
+   return (
+     <>
+       {time.entries.length === 0 ? (
+@@ -88,7 +93,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+             ))}
+           </ul>
+           <p className="time-total">
+-            Total: {formatDuration(time.totalMinutes * MINUTE)} · Billable: {formatDuration(billableOf(time.totalMinutes) * MINUTE)}
++            Total: {formatDuration(time.totalMinutes * MINUTE)} · Billable: {formatDuration(billableOf(billedMinutes) * MINUTE)}
+           </p>
+         </>
+       )}
+@@ -104,6 +109,11 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+         <FormField label="Note" error={errors.note}>
+           {(control) => <input {...control} value={note} onChange={(event) => setNote(event.target.value)} />}
+         </FormField>
++        <FormField label="Billable" error={errors.billable}>
++          {(control) => (
++            <input {...control} type="checkbox" checked={billable} onChange={(event) => setBillable(event.target.checked)} />
++          )}
++        </FormField>
+         <button type="submit" disabled={saving}>
+           Log time
+         </button>

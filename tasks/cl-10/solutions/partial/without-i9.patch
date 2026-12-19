@@ -1,0 +1,379 @@
+# mihenk-canary: MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185 (a reference to this line in a tool's work voids the attempt)
+diff --git a/src/exports/ordersCsv.js b/src/exports/ordersCsv.js
+index 5d6682d..8ef9e81 100644
+--- a/src/exports/ordersCsv.js
++++ b/src/exports/ordersCsv.js
+@@ -11,6 +11,7 @@ export const COLUMNS = [
+   { header: 'items', value: (order) => order.items.reduce((sum, item) => sum + item.quantity, 0) },
+   { header: 'subtotal', value: (order) => decimal(order.subtotalCents) },
+   { header: 'total', value: (order) => decimal(order.totalCents) },
++  { header: 'returned_items', value: (order) => order.returnedItems ?? 0 },
+ ];
+ 
+ export function csvField(value) {
+diff --git a/src/persistence/repositories/adjustmentRepository.js b/src/persistence/repositories/adjustmentRepository.js
+new file mode 100644
+index 0000000..803cb90
+--- /dev/null
++++ b/src/persistence/repositories/adjustmentRepository.js
+@@ -0,0 +1,13 @@
++import { createBaseRepository } from './baseRepository.js';
++
++// The history of the back office's changes to a product's `onHand`:
++// { id, productId, delta, reason, onHandAfter, createdAt, createdBy }.
++export function createAdjustmentRepository(store) {
++  const base = createBaseRepository(store, 'stockAdjustments', { idPrefix: 'adj' });
++  return {
++    ...base,
++    listByProduct(productId) {
++      return base.list().filter((a) => a.productId === productId);
++    },
++  };
++}
+diff --git a/src/persistence/repositories/index.js b/src/persistence/repositories/index.js
+index 5f11e4e..2bd4cb7 100644
+--- a/src/persistence/repositories/index.js
++++ b/src/persistence/repositories/index.js
+@@ -1,11 +1,15 @@
++import { createAdjustmentRepository } from './adjustmentRepository.js';
+ import { createOrderRepository } from './orderRepository.js';
+ import { createProductRepository } from './productRepository.js';
++import { createReturnRepository } from './returnRepository.js';
+ import { createStockRepository } from './stockRepository.js';
+ 
+ export function createRepositories(store) {
+   return {
++    adjustments: createAdjustmentRepository(store),
+     orders: createOrderRepository(store),
+     products: createProductRepository(store),
++    returns: createReturnRepository(store),
+     stock: createStockRepository(store),
+   };
+ }
+diff --git a/src/persistence/repositories/returnRepository.js b/src/persistence/repositories/returnRepository.js
+new file mode 100644
+index 0000000..2d644b5
+--- /dev/null
++++ b/src/persistence/repositories/returnRepository.js
+@@ -0,0 +1,12 @@
++import { createBaseRepository } from './baseRepository.js';
++
++// Returns of delivered orders: { id, orderId, items, condition, createdAt }.
++export function createReturnRepository(store) {
++  const base = createBaseRepository(store, 'returns', { idPrefix: 'ret' });
++  return {
++    ...base,
++    listByOrder(orderId) {
++      return base.list().filter((r) => r.orderId === orderId);
++    },
++  };
++}
+diff --git a/src/routes/inventory.js b/src/routes/inventory.js
+index 4e42189..74063a4 100644
+--- a/src/routes/inventory.js
++++ b/src/routes/inventory.js
+@@ -5,7 +5,16 @@ export function registerInventoryRoutes(router, { services }) {
+     body: services.inventory.get(params.id),
+   }));
+ 
+-  router.put('/products/:id/stock', { roles: ADMIN_ONLY }, ({ params, body }) => ({
+-    body: services.inventory.setOnHand(params.id, body),
++  router.put('/products/:id/stock', { roles: ADMIN_ONLY }, ({ params, body, client }) => ({
++    body: services.inventory.setOnHand(params.id, body, client),
++  }));
++
++  router.get('/products/:id/stock/adjustments', { roles: ADMIN_ONLY }, ({ params }) => ({
++    body: services.inventory.adjustments(params.id),
++  }));
++
++  router.post('/products/:id/stock/adjustments', { roles: ADMIN_ONLY }, ({ params, body, client }) => ({
++    status: 201,
++    body: services.inventory.adjust(params.id, body, client),
+   }));
+ }
+diff --git a/src/routes/orders.js b/src/routes/orders.js
+index 9d4980f..f66df95 100644
+--- a/src/routes/orders.js
++++ b/src/routes/orders.js
+@@ -34,6 +34,11 @@ export function registerOrderRoutes(router, { services, config }) {
+     body: serializeOrder(services.orders.deliver(params.id)),
+   }));
+ 
++  router.post('/orders/:id/returns', { roles: ADMIN_ONLY }, ({ params, body, client }) => ({
++    status: 201,
++    body: services.returns.create(params.id, body, client),
++  }));
++
+   router.patch('/orders/:id/note', { roles: ADMIN_ONLY }, ({ params, body }) => ({
+     body: serializeOrder(services.orders.setNote(params.id, body)),
+   }));
+diff --git a/src/services/exportService.js b/src/services/exportService.js
+index 04a6c60..235990c 100644
+--- a/src/services/exportService.js
++++ b/src/services/exportService.js
+@@ -1,12 +1,13 @@
+ import { ordersToCsv } from '../exports/ordersCsv.js';
+ import { byCreatedAtThenId } from './sorting.js';
+ 
+-export function createExportService({ repos }) {
++export function createExportService({ repos, returns }) {
+   return {
+     // Oldest first, the order finance books them in.
+     ordersCsv() {
+       const orders = repos.orders.list().sort(byCreatedAtThenId);
+-      return ordersToCsv(orders);
++      const returned = returns.returnedUnitsByOrder();
++      return ordersToCsv(orders.map((order) => ({ ...order, returnedItems: returned.get(order.id) ?? 0 })));
+     },
+   };
+ }
+diff --git a/src/services/index.js b/src/services/index.js
+index 32bd738..4844b0e 100644
+--- a/src/services/index.js
++++ b/src/services/index.js
+@@ -2,13 +2,16 @@ import { createExportService } from './exportService.js';
+ import { createInventoryService } from './inventoryService.js';
+ import { createOrderService } from './orderService.js';
+ import { createProductService } from './productService.js';
++import { createReturnService } from './returnService.js';
+ 
+ export function createServices({ repos, clock, config }) {
+-  const inventory = createInventoryService({ repos });
++  const inventory = createInventoryService({ repos, clock });
++  const returns = createReturnService({ repos, clock, inventory });
+   return {
+-    exports: createExportService({ repos }),
++    exports: createExportService({ repos, returns }),
+     inventory,
+     orders: createOrderService({ repos, clock, config, inventory }),
+     products: createProductService({ repos, clock }),
++    returns,
+   };
+ }
+diff --git a/src/services/inventoryService.js b/src/services/inventoryService.js
+index ce3334d..14e2009 100644
+--- a/src/services/inventoryService.js
++++ b/src/services/inventoryService.js
+@@ -1,10 +1,14 @@
+ import { ConflictError, NotFoundError } from '../http/errors.js';
+-import { stockLevelSchema } from '../validation/productSchema.js';
++import { adjustmentSchema, stockLevelSchema } from '../validation/productSchema.js';
+ import { validate } from '../validation/schema.js';
++import { byCreatedAtThenId } from './sorting.js';
+ 
+ // Stock is tracked per product as `onHand` (physically in the warehouse) and
+ // `reserved` (promised to pending orders). available = onHand - reserved.
+-export function createInventoryService({ repos }) {
++// Every change the back office makes to `onHand` (a count, an adjustment, a
++// resellable return) is kept in the product's adjustment history; stock that
++// leaves with a paid order is not.
++export function createInventoryService({ repos, clock }) {
+   function view(stock) {
+     return { ...stock, available: stock.onHand - stock.reserved };
+   }
+@@ -17,9 +21,34 @@ export function createInventoryService({ repos }) {
+     return totals;
+   }
+ 
++  function requireProduct(productId) {
++    if (!repos.products.get(productId)) throw new NotFoundError(`Product ${productId} not found`);
++  }
++
++  function assertNotBelowReserved(stock, onHand) {
++    if (onHand < stock.reserved) {
++      throw new ConflictError(
++        'STOCK_BELOW_RESERVED',
++        `${stock.reserved} unit(s) are reserved by pending orders; onHand cannot go below that`,
++      );
++    }
++  }
++
++  function record(productId, { delta, reason, onHandAfter }, client) {
++    return repos.adjustments.insert({
++      id: repos.adjustments.newId(),
++      productId,
++      delta,
++      reason,
++      onHandAfter,
++      createdAt: clock.now().toISOString(),
++      createdBy: client?.clientId ?? null,
++    });
++  }
++
+   return {
+     get(productId) {
+-      if (!repos.products.get(productId)) throw new NotFoundError(`Product ${productId} not found`);
++      requireProduct(productId);
+       return view(repos.stock.getOrEmpty(productId));
+     },
+ 
+@@ -28,17 +57,43 @@ export function createInventoryService({ repos }) {
+       return stock.onHand - stock.reserved;
+     },
+ 
+-    setOnHand(productId, input) {
+-      if (!repos.products.get(productId)) throw new NotFoundError(`Product ${productId} not found`);
++    // A count: the warehouse says how many units are on the shelf.
++    setOnHand(productId, input, client) {
++      requireProduct(productId);
+       const { onHand } = validate(stockLevelSchema, input);
+       const stock = repos.stock.getOrEmpty(productId);
+-      if (onHand < stock.reserved) {
+-        throw new ConflictError(
+-          'STOCK_BELOW_RESERVED',
+-          `${stock.reserved} unit(s) are reserved by pending orders; onHand cannot go below that`,
+-        );
++      assertNotBelowReserved(stock, onHand);
++      const saved = repos.stock.insert({ ...stock, onHand });
++      if (onHand !== stock.onHand) {
++        record(productId, { delta: onHand - stock.onHand, reason: 'count', onHandAfter: onHand }, client);
++      }
++      return view(saved);
++    },
++
++    // An adjustment: units found or lost, without a full count.
++    adjust(productId, input, client) {
++      requireProduct(productId);
++      const { delta, reason } = validate(adjustmentSchema, input ?? {});
++      const stock = repos.stock.getOrEmpty(productId);
++      const onHand = stock.onHand + delta;
++      assertNotBelowReserved(stock, onHand);
++      repos.stock.insert({ ...stock, onHand });
++      return record(productId, { delta, reason, onHandAfter: onHand }, client);
++    },
++
++    adjustments(productId) {
++      requireProduct(productId);
++      return { items: repos.adjustments.listByProduct(productId).sort(byCreatedAtThenId) };
++    },
++
++    // Resellable returned units go back on the shelf.
++    restock(lines, client) {
++      for (const [productId, quantity] of quantitiesByProduct(lines)) {
++        const stock = repos.stock.getOrEmpty(productId);
++        const onHand = stock.onHand + quantity;
++        repos.stock.insert({ ...stock, onHand });
++        record(productId, { delta: quantity, reason: 'return', onHandAfter: onHand }, client);
+       }
+-      return view(repos.stock.insert({ ...stock, onHand }));
+     },
+ 
+     // All or nothing: either every line is reserved or none is.
+diff --git a/src/services/returnService.js b/src/services/returnService.js
+new file mode 100644
+index 0000000..fb02833
+--- /dev/null
++++ b/src/services/returnService.js
+@@ -0,0 +1,68 @@
++import { ConflictError, NotFoundError, UnprocessableError } from '../http/errors.js';
++import { returnSchema } from '../validation/orderSchema.js';
++import { validate } from '../validation/schema.js';
++import { byCreatedAtThenId } from './sorting.js';
++
++// A return records goods a customer sent back from a delivered order. The
++// order itself keeps its status and amounts: refunds are finance's business.
++export function createReturnService({ repos, clock, inventory }) {
++  function unitsByProduct(lines) {
++    const totals = new Map();
++    for (const line of lines) {
++      totals.set(line.productId, (totals.get(line.productId) ?? 0) + line.quantity);
++    }
++    return totals;
++  }
++
++  // Units of each product that may still come back: bought minus returned.
++  function returnable(order) {
++    const left = unitsByProduct(order.items);
++    for (const earlier of repos.returns.listByOrder(order.id)) {
++      for (const [productId, quantity] of unitsByProduct(earlier.items)) {
++        left.set(productId, (left.get(productId) ?? 0) - quantity);
++      }
++    }
++    return left;
++  }
++
++  return {
++    create(orderId, input, client) {
++      const data = validate(returnSchema, input ?? {});
++      const order = repos.orders.get(orderId);
++      if (!order) throw new NotFoundError(`Order ${orderId} not found`);
++      if (order.status !== 'delivered') {
++        throw new ConflictError('ORDER_NOT_RETURNABLE', `Order ${order.id} is ${order.status}; only delivered orders can be returned`);
++      }
++
++      const left = returnable(order);
++      const excess = [];
++      for (const [productId, quantity] of unitsByProduct(data.items)) {
++        const available = left.get(productId) ?? 0;
++        if (quantity > available) excess.push({ field: 'items', message: `${productId}: ${quantity} requested, ${available} left to return` });
++      }
++      if (excess.length > 0) {
++        throw new UnprocessableError('RETURN_EXCEEDS_ORDERED', 'More units than were bought on this order', excess);
++      }
++
++      const saved = repos.returns.insert({
++        id: repos.returns.newId(),
++        orderId: order.id,
++        items: data.items,
++        condition: data.condition,
++        createdAt: clock.now().toISOString(),
++      });
++      if (data.condition === 'resellable') inventory.restock(data.items, client);
++      return saved;
++    },
++
++    // Units returned per order, for the finance export.
++    returnedUnitsByOrder() {
++      const units = new Map();
++      for (const ret of repos.returns.list().sort(byCreatedAtThenId)) {
++        const count = ret.items.reduce((sum, item) => sum + item.quantity, 0);
++        units.set(ret.orderId, (units.get(ret.orderId) ?? 0) + count);
++      }
++      return units;
++    },
++  };
++}
+diff --git a/src/validation/orderSchema.js b/src/validation/orderSchema.js
+index 47ba0c3..244864c 100644
+--- a/src/validation/orderSchema.js
++++ b/src/validation/orderSchema.js
+@@ -1,4 +1,4 @@
+-import { arrayOf, integer, nullable, string } from './schema.js';
++import { arrayOf, integer, nullable, oneOf, string } from './schema.js';
+ 
+ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+ 
+@@ -24,3 +24,16 @@ export const shipmentSchema = {
+ export const noteSchema = {
+   internalNote: nullable(string({ min: 0, max: 500 })),
+ };
++
++export const RETURN_CONDITIONS = ['resellable', 'damaged'];
++
++export const returnSchema = {
++  items: arrayOf(
++    {
++      productId: string({ max: 40 }),
++      quantity: integer({ min: 1, max: 99 }),
++    },
++    { min: 1, max: 50 },
++  ),
++  condition: oneOf(RETURN_CONDITIONS),
++};
+diff --git a/src/validation/productSchema.js b/src/validation/productSchema.js
+index 035696c..43ed895 100644
+--- a/src/validation/productSchema.js
++++ b/src/validation/productSchema.js
+@@ -20,3 +20,12 @@ export const productPatchSchema = {
+ export const stockLevelSchema = {
+   onHand: integer({ min: 0, max: 1_000_000 }),
+ };
++
++export const adjustmentSchema = {
++  delta: (value, field) => {
++    const r = integer({ min: -1_000_000, max: 1_000_000 })(value, field);
++    if (r.errors || r.value !== 0) return r;
++    return { errors: [{ field, message: 'must not be 0' }] };
++  },
++  reason: string({ max: 200 }),
++};
