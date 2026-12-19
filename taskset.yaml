@@ -1,4 +1,4 @@
-version: "0.7"
+version: "0.8"
 canary: "MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185"
 tasks:
   - be-hard-01
@@ -28,6 +28,10 @@ tasks:
   - cl-04
   - cl-05
   - cl-06
+  - cl-07
+  - cl-08
+  - cl-09
+  - cl-10
   - fe-hard-01
   - fe-hard-02
   - fe-hard-03
@@ -58,9 +62,9 @@ tasks:
   - fs-med-03
   - fs-real-01
   - fs-trap-01
-  - fs-trap-02
   - fs-trap-03
   - fs-trap-04
+  - fs-trap-05
   - fs-vhigh-01
   - mb-01
   - mb-02
@@ -79,3 +83,5 @@ merge_batches:
     needs: { mb-07: [mb-05] }
     # Not a git conflict, so not under conflicts: mb-03 and mb-04 merge
     # cleanly and are wrong together until reconciled (see their task.yaml).
+quarantine:
+  - { id: fs-trap-02, reason: "retired in 0.8 as a weak trap: CONTRIBUTING.md marks the SLA report as Support Operations' and the other two counts as the team's own, so a careful engineer picks the dashboard scope without asking; replaced by fs-trap-05" }

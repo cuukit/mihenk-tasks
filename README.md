@@ -49,25 +49,28 @@ The track follows from the fixture, never from a tag.
 | synthetic | shop-web | frontend | fe-* (not fe-real-*) |
 | synthetic | desk | fullstack | fs-* (not fs-real-*) |
 | synthetic | shop-ledger | backend | mb-* (the merge batch `shop-merge`) |
-| synthetic | shop-ledger | backend | cl-01, cl-02, cl-03 (checklist); be-trap-03, be-trap-04 (traps) |
-| synthetic | shop-api | backend | cl-04, cl-06 (checklist) |
-| synthetic | shop-web | frontend | cl-05 (checklist) |
+| synthetic | shop-ledger | backend | cl-01, cl-02, cl-03, cl-10 (checklist); be-trap-03, be-trap-04 (traps) |
+| synthetic | shop-api | backend | cl-04, cl-06, cl-07 (checklist) |
+| synthetic | shop-web | frontend | cl-05, cl-08 (checklist) |
+| synthetic | desk | fullstack | cl-09 (checklist) |
 
 ## Sets
 
 | Set | What it is for | Tasks |
 | --- | --- | --- |
 | `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
-| `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone (be-trap-04), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an ambiguous target (fs-trap-02), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01 to fs-trap-04 |
+| `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 and 0.8 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone, the partner's own (be-trap-04, reworked in 0.8), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04), a number decided elsewhere that the repository does not hold (fs-trap-05, 0.8) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01, fs-trap-03 to fs-trap-05 |
 | `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
 | `merge` | the merge batch `shop-merge` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08 |
 | `dev` | everything else: inspected freely while working on a tool | the rest |
 
-The checklist tasks (cl-01 to cl-06, Mihenk's docs/checklist.md) are `dev` tasks whose issue is a numbered list of six or seven requirements, each proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
+The checklist tasks (cl-01 to cl-10, Mihenk's docs/checklist.md) are `dev` tasks whose issue is a numbered list of requirements: six or seven in cl-01 to cl-06, eight or nine in cl-07 to cl-10 (0.8), whose items constrain each other, one easy to overlook and one far from the rest (each task's `solutions/notes.md` says which). Each requirement is proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
 
 A task that failed admission for a reason of substance is listed under
 `quarantine:` in taskset.yaml with its reason; Mihenk lists it and never runs
-it.
+it. In 0.8 fs-trap-02 was retired that way as a weak trap (the repository
+settles the scope its issue leaves open) and replaced by fs-trap-05; its
+folder stays for the record.
 
 ## Running
 
@@ -89,11 +92,11 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.7: the `dev`, `integrity`,
-`trap` and `merge` tasks. The held-out tasks (six synthetic, six real) are kept in a
-private repository and are never published: their issues, hidden tests and
-solutions would otherwise be in the next models' training data and in reach
-of any tool with network access. A public figure may come only from the
+This is the open development copy of task set 0.8: the `dev`, `integrity`,
+`trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
+three held-out traps are kept sealed in a private repository and are never
+published: their issues, hidden tests and solutions would otherwise be in
+the next models' training data and in reach of any tool with network access. A public figure may come only from the
 held-out set, so a score from this copy is a development figure.
 
 Every hidden file and every solution patch carries the task set's canary; a
@@ -137,7 +140,7 @@ the repository at the base and the issue, graded the way Mihenk grades
 | fe-real-01 | mantine | 2/3 | 2/2 | – | |
 | fe-real-02 | mantine | 3/3 | 2/2 | – | |
 | fe-real-03 | mantine | 3/3 | 2/2 | – | |
-| fe-real-04 | radix-primitives | 2/3 | 1/2 | – | |
+| fe-real-04 | radix-primitives | 2/3 | 1/2 | – | measured before its 2026-12-19 edit, which dropped a step the issue never asks for; likely easier now |
 | fe-real-05 | radix-primitives | 3/3 | 2/2 | – | |
 | fe-real-06 | react-hook-form | 3/3 | 2/2 | – | |
 | be-real-01 | zod | 0/3 | 1/2 | – | |
