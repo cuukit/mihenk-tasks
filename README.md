@@ -19,13 +19,19 @@ tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real 
 A fixture may carry `test_file`: the repository's own command for one test
 file alone (`{{file}}`: its path from the root). The Lonca arm's frozen config
 writes it as `gate.rerun_spec`, in place of Lonca's configuration agent; no
-other arm receives anything from it. Each command here was checked with
-Mihenk's `scripts/check-test-file.mjs`: a fresh checkout of the base with only
-the installed `node_modules` linked, nothing built, no shell. A fixture whose
-tests cannot pass under those conditions carries none, and its `fixture.yaml`
-says why. The field is part of each fixture's hash, so task hashes and the
-set's fingerprint changed with it (2026-12-21): runs from before it neither
-resume nor compare with runs after it.
+other arm receives anything from it. A fixture whose tests need a build first
+also carries `test_prepare` (here: strapi, its own fixture build), written as
+`gate.rerun_prepare`: Lonca runs it once in each fresh checkout before the
+first test file. Each command here was checked with Mihenk's
+`scripts/check-test-file.mjs`: a fresh checkout of the base with the install
+and nothing built, its `node_modules` made anew with each entry linked and
+the workspace packages led into the checkout itself, then the prepare, then
+the file named, no shell. A fixture whose tests cannot pass under those
+conditions carries neither, and its `fixture.yaml` says why. Both fields are
+part of each fixture's hash, so task hashes and the set's fingerprint changed
+with `test_file` (2026-12-21) and again with `test_prepare` (2026-12-21,
+strapi's tasks): runs from before either neither resume nor compare with
+runs after it.
 
 ## Two tracks
 

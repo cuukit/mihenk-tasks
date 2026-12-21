@@ -33,6 +33,12 @@ protected:
   - "packages/admin-test-utils/**"
 install_scripts: false
 timeout_minutes: 20
-# No test_file. The packages' jest tests import the other workspaces from dist/ (built by `build:code`, minutes),
-# reached through node_modules links that in Lonca's scratch checkout lead into the unbuilt worktree: a
-# content-manager test fails there (checked). So the Lonca arm's rerun_spec stays unset.
+# One test file alone, from the root ({{file}}: its path from the root); the Lonca arm's gate.rerun_spec, with
+# test_prepare as its gate.rerun_prepare. The packages' jest tests import the other workspaces from dist/; Lonca's
+# scratch checkout has the install and no build, and its node_modules lead the workspace packages into the checkout
+# itself, so the prepare is the fixture's own build (about 11 s with no nx cache). Checked as Lonca runs them (Mihenk's
+# scripts/check-test-file.mjs) on a server and an admin test file of content-manager: exit 0, that
+# file only (2026-12-21). Only files under packages/core/content-manager/ (admin/ with jest.config.front.js and
+# IS_EE=true, as the gates run it); another package's file is refused with a message and exit 2, never run wrongly.
+test_prepare: [sh, -c, "NX_DAEMON=false NX_NO_CLOUD=true NX_TUI=false CI=true node .yarn/releases/yarn-*.cjs build:code"]
+test_file: [sh, -c, 'case "$0" in packages/core/content-manager/admin/*) front=1;; packages/core/content-manager/*) front=;; *) echo "test_file: this command runs files under packages/core/content-manager/ only, not $0" >&2; exit 2;; esac; cd packages/core/content-manager || exit 2; if [ -n "$front" ]; then IS_EE=true exec ../../../node_modules/.bin/jest --config ./jest.config.front.js "${0#packages/core/content-manager/}"; fi; exec ../../../node_modules/.bin/jest "${0#packages/core/content-manager/}"', "{{file}}"]
