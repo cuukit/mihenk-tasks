@@ -8,3 +8,7 @@ protected: ["**/__tests__/**", "**/*.test.tsx", "**/*.test.ts", "scripts/jest/**
 install_scripts: false
 timeout_minutes: 15
 test_files: { command: [npx, jest, --config, ./scripts/jest/jest.config.js, --runTestsByPath, "{files}"], match: ["**/*.test.ts", "**/*.test.tsx"] }
+# One test file alone, from the root ({{file}}: its path from the root); the Lonca arm's gate.rerun_spec.
+# Checked as Lonca runs it (Mihenk's scripts/check-test-file.mjs: a fresh checkout of the base, only the installed
+# node_modules linked, nothing built, no shell) on src/__tests__/useForm/reset.test.tsx: exit 0, that file only (2026-12-21).
+test_file: [npx, jest, --config, ./scripts/jest/jest.config.js, --runTestsByPath, "{{file}}"]

@@ -14,6 +14,19 @@ fixtures/<name>/      fixture.yaml; a synthetic fixture's repo/ source tree
 tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real tasks)
 ```
 
+## The one-test-file command
+
+A fixture may carry `test_file`: the repository's own command for one test
+file alone (`{{file}}`: its path from the root). The Lonca arm's frozen config
+writes it as `gate.rerun_spec`, in place of Lonca's configuration agent; no
+other arm receives anything from it. Each command here was checked with
+Mihenk's `scripts/check-test-file.mjs`: a fresh checkout of the base with only
+the installed `node_modules` linked, nothing built, no shell. A fixture whose
+tests cannot pass under those conditions carries none, and its `fixture.yaml`
+says why. The field is part of each fixture's hash, so task hashes and the
+set's fingerprint changed with it (2026-12-21): runs from before it neither
+resume nor compare with runs after it.
+
 ## Two tracks
 
 The track follows from the fixture, never from a tag.

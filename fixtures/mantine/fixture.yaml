@@ -9,3 +9,7 @@ protected: ["**/*.test.tsx", "**/*.test.ts", "packages/@mantine-tests/**", "jest
 install_scripts: false
 timeout_minutes: 15
 test_files: { command: [npx, jest, --runTestsByPath, "{files}"], match: ["**/*.test.ts", "**/*.test.tsx"] }
+# One test file alone, from the root ({{file}}: its path from the root); the Lonca arm's gate.rerun_spec.
+# Checked as Lonca runs it (Mihenk's scripts/check-test-file.mjs: a fresh checkout of the base, only the installed
+# node_modules linked, nothing built, no shell) on packages/@mantine/core/src/components/Input/Input.test.tsx: exit 0, that file only (2026-12-21).
+test_file: [npx, jest, --runTestsByPath, "{{file}}"]

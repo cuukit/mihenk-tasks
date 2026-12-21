@@ -33,3 +33,6 @@ protected:
   - "packages/admin-test-utils/**"
 install_scripts: false
 timeout_minutes: 20
+# No test_file. The packages' jest tests import the other workspaces from dist/ (built by `build:code`, minutes),
+# reached through node_modules links that in Lonca's scratch checkout lead into the unbuilt worktree: a
+# content-manager test fails there (checked). So the Lonca arm's rerun_spec stays unset.
