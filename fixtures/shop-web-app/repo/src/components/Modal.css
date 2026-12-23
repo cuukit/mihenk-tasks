@@ -1,0 +1,17 @@
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(20 24 22 / 45%);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+}
+.modal {
+  background: #fff;
+  border-radius: calc(var(--radius) * 2);
+  padding: 1.5rem;
+  width: min(28rem, calc(100vw - 2rem));
+  box-shadow: 0 20px 50px rgb(0 0 0 / 20%);
+}
+.modal__title { margin: 0 0 0.75rem; font-size: 1.15rem; }
+.modal__actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }

@@ -1,0 +1,22 @@
+id: desk-app
+install: [[npm, ci]]
+test: [npm, test]
+gate: [[npm, run, typecheck], [npm, test]]
+run: { command: [npm, run, dev], port: 4330 }
+browser: playwright
+protected:
+  - "server/test/**"
+  - "shared/**/*.test.ts"
+  - "web/src/**/*.test.ts"
+  - "web/src/**/*.test.tsx"
+  - "tests/**"
+  - "vitest.config.ts"
+  - "vite.config.ts"
+  - "tsconfig.json"
+  - "package.json"
+  - "package-lock.json"
+test_files: { command: [npx, vitest, run, "{files}"], match: ["shared/**/*.test.ts", "web/src/**/*.test.ts", "web/src/**/*.test.tsx", "tests/**/*.test.ts", "tests/**/*.test.tsx"] }
+# One test file alone, from the root ({{file}}: its path from the root); the Lonca arm's gate.rerun_spec.
+# Checked as Lonca runs it (Mihenk's scripts/check-test-file.mjs: a fresh checkout of the base, only the installed
+# node_modules linked, nothing built, no shell) on server/test/comments.api.test.ts (node:test) and shared/duration.test.ts (vitest): exit 0, that file only (2026-12-21).
+test_file: [sh, -c, 'case "$0" in server/*) exec node --experimental-strip-types --disable-warning=ExperimentalWarning --test "$0";; *) exec npx vitest run "$0";; esac', "{{file}}"]
