@@ -1,0 +1,197 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..c7358af 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -1,4 +1,5 @@
+ import { useId, useMemo, useState } from 'react';
++import { useSearchParams } from 'react-router';
+ import { useApi } from '../../api/client';
+ import type { Order, OrderStatus } from '../../api/types';
+ import { Button } from '../../components/Button';
+@@ -39,7 +40,9 @@ export function AdminOrdersPage() {
+   const toast = useToast();
+   const filterId = useId();
+   const [state, setOrders] = useAsync(() => api.listOrders(), [api]);
+-  const [filter, setFilter] = useState<StatusFilter>('all');
++  const [params, setParams] = useSearchParams();
++  const filter = STATUS_OPTIONS.find((o) => o.value === params.get('status'))?.value ?? 'all';
++  const setFilter = (next: StatusFilter) => setParams(next === 'all' ? {} : { status: next }, { replace: true });
+   const [exporting, setExporting] = useState(false);
+   useDocumentTitle('Manage orders');
+ 
+diff --git a/src/features/products/ProductCard.tsx b/src/features/products/ProductCard.tsx
+index 6fbda12..3c048d6 100644
+--- a/src/features/products/ProductCard.tsx
++++ b/src/features/products/ProductCard.tsx
+@@ -1,4 +1,4 @@
+-import { Link } from 'react-router';
++import { Link, useLocation } from 'react-router';
+ import type { Product } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Badge } from '../../components/Badge';
+@@ -12,6 +12,7 @@ export function ProductCard({ product, categoryName }: { product: Product; categ
+   const { dispatch } = useCart();
+   const { track } = useAnalytics();
+   const toast = useToast();
++  const { search: list } = useLocation();
+   const outOfStock = product.stock === 0;
+   const badge = stockBadge(product.stock);
+ 
+@@ -19,7 +20,10 @@ export function ProductCard({ product, categoryName }: { product: Product; categ
+     <li className="product-card">
+       <article aria-labelledby={`product-${product.id}`}>
+         <h3 id={`product-${product.id}`} className="product-card__name">
+-          <Link to={`/products/${product.id}`}>{product.name}</Link>
++          {/* The product page's way back leads to the list this card was on. */}
++          <Link to={`/products/${product.id}`} state={{ list }}>
++            {product.name}
++          </Link>
+         </h3>
+         <p className="product-card__category">{categoryName}</p>
+         <p className="product-card__price">{formatMoney(product.price)}</p>
+diff --git a/src/features/products/ProductDetailPage.tsx b/src/features/products/ProductDetailPage.tsx
+index f71e72f..8989efb 100644
+--- a/src/features/products/ProductDetailPage.tsx
++++ b/src/features/products/ProductDetailPage.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useState } from 'react';
+-import { Link, useParams } from 'react-router';
++import { Link, useLocation, useParams } from 'react-router';
+ import { useApi } from '../../api/client';
+ import { ApiError } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+@@ -25,6 +25,7 @@ import './products.css';
+ 
+ export function ProductDetailPage() {
+   const { productId = '' } = useParams();
++  const from = useLocation().state as { list?: string } | null;
+   const api = useApi();
+   const { dispatch } = useCart();
+   const { track } = useAnalytics();
+@@ -65,7 +66,7 @@ export function ProductDetailPage() {
+   return (
+     <article className="product-detail">
+       <p>
+-        <Link to="/products">← Back to products</Link>
++        <Link to={`/products${from?.list ?? ''}`}>← Back to products</Link>
+       </p>
+       <Breadcrumbs categoryName={categoryName} current={product.name} />
+       <h1>{product.name}</h1>
+diff --git a/src/features/products/ProductListPage.tsx b/src/features/products/ProductListPage.tsx
+index 0856ca4..7c180c8 100644
+--- a/src/features/products/ProductListPage.tsx
++++ b/src/features/products/ProductListPage.tsx
+@@ -1,4 +1,5 @@
+-import { useEffect, useMemo, useState } from 'react';
++import { useEffect, useMemo, useRef, useState } from 'react';
++import { useSearchParams } from 'react-router';
+ import { useApi } from '../../api/client';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { ErrorMessage } from '../../components/ErrorMessage';
+@@ -9,36 +10,65 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { pluralize } from '../../utils/strings';
+ import { ProductCard } from './ProductCard';
+ import { ProductFilters } from './ProductFilters';
+-import { defaultQuery, filterProducts, sortProducts, type ProductQuery } from './productQuery';
++import { filterProducts, productQueryParams, readProductQuery, sortProducts, type ProductQuery } from './productQuery';
+ import './products.css';
+ 
+ export function ProductListPage() {
+   const api = useApi();
+   const [state] = useAsync(() => Promise.all([api.listProducts(), api.listCategories()]), [api]);
+-  const [query, setQuery] = useState<ProductQuery>(defaultQuery);
+-  const search = useDebouncedValue(query.search, 200);
++  const [params, setParams] = useSearchParams();
+   const { track } = useAnalytics();
+   useDocumentTitle('Products');
+ 
+   const [products, categories] = state.status === 'success' ? state.data : [[], []];
++  const query = useMemo(
++    () => readProductQuery(params, state.status === 'success' ? state.data[1] : undefined),
++    [params, state],
++  );
++
++  // The box shows each letter at once; the address (and so the list) follows when typing settles.
++  const [text, setText] = useState(query.search);
++  const search = useDebouncedValue(text, 200);
++  const written = useRef(query.search);
++  const show = (next: ProductQuery) => {
++    written.current = next.search;
++    // Replaced, not pushed: Back leaves the list instead of undoing it letter by letter.
++    setParams(productQueryParams(next), { replace: true });
++  };
++  useEffect(() => {
++    if (search !== written.current) show({ ...query, search });
++    // Only a settled search asks for another address here.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [search]);
++  useEffect(() => {
++    // The address changed from outside (Back, a link to the plain list): the box follows it.
++    if (query.search === written.current) return;
++    written.current = query.search;
++    setText(query.search);
++  }, [query.search]);
++
++  const onChange = (next: ProductQuery) => {
++    if (next.search !== text) setText(next.search);
++    else show(next);
++  };
+ 
+   const visible = useMemo(
+-    () => sortProducts(filterProducts(products, { search, category: query.category }, categories), query.sort),
+-    [products, categories, search, query.category, query.sort],
++    () => sortProducts(filterProducts(products, query, categories), query.sort),
++    [products, categories, query],
+   );
+ 
+   const loaded = state.status === 'success';
+   const resultCount = visible.length;
+   useEffect(() => {
+-    if (loaded && search.trim() !== '') track({ name: 'search', query: search.trim(), results: resultCount });
++    if (loaded && query.search.trim() !== '') track({ name: 'search', query: query.search.trim(), results: resultCount });
+     // Only a settled search is worth an event, not every result-count change.
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [search, loaded]);
++  }, [query.search, loaded]);
+ 
+   return (
+     <div className="product-list-page">
+       <h1>Products</h1>
+-      <ProductFilters query={query} categories={categories} onChange={setQuery} />
++      <ProductFilters query={{ ...query, search: text }} categories={categories} onChange={onChange} />
+       {state.status === 'loading' && <Spinner label="Loading products…" />}
+       {state.status === 'error' && <ErrorMessage error={state.error} />}
+       {state.status === 'success' && (
+diff --git a/src/features/products/productQuery.ts b/src/features/products/productQuery.ts
+index 7fef93d..e7c8192 100644
+--- a/src/features/products/productQuery.ts
++++ b/src/features/products/productQuery.ts
+@@ -19,6 +19,27 @@ export interface ProductQuery {
+ 
+ export const defaultQuery: ProductQuery = { search: '', category: 'all', sort: 'featured' };
+ 
++/** The list an address asks for. What the shop does not know (an old category, a typo) is left out, not an error. */
++export function readProductQuery(params: URLSearchParams, categories: Category[] | undefined): ProductQuery {
++  const category = params.get('category');
++  const sort = SORT_OPTIONS.find((option) => option.value === params.get('sort'));
++  const known = category !== null && (categories === undefined || categories.some((c) => c.id === category));
++  return {
++    search: params.get('q') ?? '',
++    category: known ? (category as CategoryId) : 'all',
++    sort: sort?.value ?? defaultQuery.sort,
++  };
++}
++
++/** The address of a list; only what narrows or orders it, so the whole catalogue stays at a plain one. */
++export function productQueryParams(query: ProductQuery): string {
++  const parts: string[] = [];
++  if (query.search.trim() !== '') parts.push(`q=${query.search}`);
++  if (query.category !== defaultQuery.category) parts.push(`category=${query.category}`);
++  if (query.sort !== defaultQuery.sort) parts.push(`sort=${query.sort}`);
++  return parts.join('&');
++}
++
+ /** Matches the search text against the product name and its category's name. */
+ export function filterProducts(products: Product[], query: Pick<ProductQuery, 'search' | 'category'>, categories: Category[] = []) {
+   const needle = normalizeForSearch(query.search);

@@ -1,0 +1,68 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..50830cd 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -1,4 +1,4 @@
+-import { useId, useMemo, useState } from 'react';
++import { useEffect, useId, useMemo, useState } from 'react';
+ import { useApi } from '../../api/client';
+ import type { Order, OrderStatus } from '../../api/types';
+ import { Button } from '../../components/Button';
+@@ -39,7 +39,13 @@ export function AdminOrdersPage() {
+   const toast = useToast();
+   const filterId = useId();
+   const [state, setOrders] = useAsync(() => api.listOrders(), [api]);
+-  const [filter, setFilter] = useState<StatusFilter>('all');
++  const [filter, setFilter] = useState<StatusFilter>(
++    () => STATUS_OPTIONS.find((o) => o.value === new URLSearchParams(window.location.search).get('status'))?.value ?? 'all',
++  );
++  useEffect(() => {
++    const search = filter === 'all' ? '' : `?status=${filter}`;
++    window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}`);
++  }, [filter]);
+   const [exporting, setExporting] = useState(false);
+   useDocumentTitle('Manage orders');
+ 
+diff --git a/src/features/products/ProductListPage.tsx b/src/features/products/ProductListPage.tsx
+index 0856ca4..1360130 100644
+--- a/src/features/products/ProductListPage.tsx
++++ b/src/features/products/ProductListPage.tsx
+@@ -9,14 +9,35 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { pluralize } from '../../utils/strings';
+ import { ProductCard } from './ProductCard';
+ import { ProductFilters } from './ProductFilters';
+-import { defaultQuery, filterProducts, sortProducts, type ProductQuery } from './productQuery';
++import { defaultQuery, filterProducts, SORT_OPTIONS, sortProducts, type ProductQuery } from './productQuery';
+ import './products.css';
+ 
++function queryFromAddress(): ProductQuery {
++  const params = new URLSearchParams(window.location.search);
++  const sort = SORT_OPTIONS.find((o) => o.value === params.get('sort'));
++  return {
++    search: params.get('search') ?? '',
++    category: (params.get('category') as ProductQuery['category'] | null) ?? 'all',
++    sort: sort?.value ?? 'featured',
++  };
++}
++
++function addressOf(query: ProductQuery): string {
++  const params = new URLSearchParams();
++  if (query.search) params.set('search', query.search);
++  if (query.category !== defaultQuery.category) params.set('category', query.category);
++  if (query.sort !== defaultQuery.sort) params.set('sort', query.sort);
++  return params.size > 0 ? `${window.location.pathname}?${params}` : window.location.pathname;
++}
++
+ export function ProductListPage() {
+   const api = useApi();
+   const [state] = useAsync(() => Promise.all([api.listProducts(), api.listCategories()]), [api]);
+-  const [query, setQuery] = useState<ProductQuery>(defaultQuery);
++  const [query, setQuery] = useState<ProductQuery>(queryFromAddress);
+   const search = useDebouncedValue(query.search, 200);
++  useEffect(() => {
++    window.history.replaceState(window.history.state, '', addressOf(query));
++  }, [query]);
+   const { track } = useAnalytics();
+   useDocumentTitle('Products');
+ 

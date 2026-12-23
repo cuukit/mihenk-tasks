@@ -1,0 +1,74 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..0eff2e8 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -39,7 +39,7 @@ export function CartPage() {
+           Empty cart
+         </Button>
+       </div>
+-      <aside>
++      <aside className="cart-page__next">
+         <CartSummary totals={totals} />
+         <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+           Go to checkout
+diff --git a/src/features/cart/cart.css b/src/features/cart/cart.css
+index b172434..1d91571 100644
+--- a/src/features/cart/cart.css
++++ b/src/features/cart/cart.css
+@@ -27,3 +27,6 @@
+ .cart-line__stock { color: #8a5a00; font-size: 0.8rem; }
+ .cart-line__actions { display: inline-flex; flex-direction: column; gap: 0.25rem; }
+ .cart-line__save { background: none; border: 0; color: var(--brand); cursor: pointer; }
++@media (max-width: 760px) {
++  .cart-page__next { position: sticky; bottom: 0; padding-bottom: 1rem; background: #fbfcfb; }
++}
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..2d83b19 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -6,6 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
++import { formatMoney } from '../../utils/money';
+ import { useCart } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
+ import { useRecentOrders } from '../orders/recentOrders';
+@@ -146,9 +147,12 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
+-          {submitting ? 'Placing order…' : 'Place order'}
+-        </Button>
++        <div className="checkout-form__next">
++          <span className="checkout-form__total">{`Total ${formatMoney(totals.total)}`}</span>
++          <Button type="submit" variant="primary" disabled={submitting}>
++            {submitting ? 'Placing order…' : 'Place order'}
++          </Button>
++        </div>
+       </form>
+       <aside>
+         <CartSummary totals={totals} showShippingHint={false} />
+diff --git a/src/features/checkout/checkout.css b/src/features/checkout/checkout.css
+index c029ffd..5b09448 100644
+--- a/src/features/checkout/checkout.css
++++ b/src/features/checkout/checkout.css
+@@ -6,3 +6,16 @@
+ @media (max-width: 760px) {
+   .checkout-page { grid-template-columns: minmax(0, 1fr); }
+ }
++.checkout-form__total { display: none; }
++@media (max-width: 760px) {
++  .checkout-form__next {
++    position: sticky;
++    bottom: 0;
++    display: flex;
++    justify-content: space-between;
++    align-items: center;
++    padding: 0.75rem 0;
++    background: #fbfcfb;
++  }
++  .checkout-form__total { display: inline; font-weight: 700; }
++}

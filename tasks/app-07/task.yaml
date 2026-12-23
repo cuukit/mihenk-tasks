@@ -1,0 +1,8 @@
+id: app-07
+title: Download the month's billing for Excel
+fixture: desk-app
+set: dev
+tags: { complexity: medium, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

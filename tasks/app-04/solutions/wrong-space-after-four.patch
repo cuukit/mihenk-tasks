@@ -1,0 +1,85 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..7dc9110 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -6,6 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
++import { tidyPostalCode } from '../../utils/validation';
+ import { useCart } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
+ import { useRecentOrders } from '../orders/recentOrders';
+@@ -58,7 +59,8 @@ export function CheckoutPage() {
+ 
+   const onSubmit = async (event: FormEvent) => {
+     event.preventDefault();
+-    const found = validateCheckout(values);
++    const customer = { ...values, postalCode: tidyPostalCode(values.postalCode, values.country) };
++    const found = validateCheckout(customer);
+     setErrors(found);
+     const firstInvalid = FIELD_ORDER.find((name) => found[name]);
+     if (firstInvalid) {
+@@ -69,7 +71,7 @@ export function CheckoutPage() {
+     setSubmitError(null);
+     try {
+       const order = await api.createOrder({
+-        customer: values,
++        customer,
+         lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
+       });
+       rememberOrder(order.id);
+diff --git a/src/features/checkout/checkoutForm.ts b/src/features/checkout/checkoutForm.ts
+index 502ae06..d85ddc4 100644
+--- a/src/features/checkout/checkoutForm.ts
++++ b/src/features/checkout/checkoutForm.ts
+@@ -9,6 +9,7 @@ export const COUNTRIES = [
+   { code: 'DE', name: 'Germany' },
+   { code: 'GB', name: 'United Kingdom' },
+   { code: 'NL', name: 'Netherlands' },
++  { code: 'CA', name: 'Canada' },
+ ] as const;
+ 
+ export const emptyCheckout: CheckoutValues = {
+diff --git a/src/utils/validation.ts b/src/utils/validation.ts
+index 3002e77..19402dc 100644
+--- a/src/utils/validation.ts
++++ b/src/utils/validation.ts
+@@ -8,14 +8,33 @@ export function isEmail(value: string): boolean {
+ const POSTAL_CODES: Record<string, RegExp> = {
+   US: /^\d{5}(-\d{4})?$/,
+   DE: /^\d{5}$/,
+-  GB: /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i,
+-  NL: /^\d{4} ?[A-Z]{2}$/i,
++  GB: /^[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$/,
++  NL: /^\d{4} [A-Z]{2}$/,
++  CA: /^(?![WZ])[A-Z]\d[A-Z] \d[A-Z]\d$/,
+ };
+ 
++/** Puts a postal code, however typed, in the form POSTAL_CODES describes; what is none stays a wrong one. */
++export function tidyPostalCode(value: string, country: string): string {
++  const code = value.replace(/[\s-]+/g, '').toUpperCase();
++  switch (country) {
++    case 'US':
++      return code.length > 5 ? `${code.slice(0, 5)}-${code.slice(5)}` : code;
++    case 'CA':
++      return `${code.slice(0, 3)} ${code.slice(3)}`;
++    case 'GB':
++    case 'NL':
++      return `${code.slice(0, 4)} ${code.slice(4)}`;
++    case 'DE':
++      return code;
++    default:
++      return value.trim();
++  }
++}
++
+ /** Countries without a pattern here accept any non-empty postal code. */
+ export function isPostalCode(value: string, country: string): boolean {
+   const trimmed = value.trim();
+-  if (trimmed === '') return false;
++  if (trimmed === '' || (country === 'CA' && /[DFIOQU]/.test(trimmed))) return false;
+   const pattern = POSTAL_CODES[country];
+   return pattern ? pattern.test(trimmed) : true;
+ }

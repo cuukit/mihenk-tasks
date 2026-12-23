@@ -1,0 +1,8 @@
+id: app-06
+title: The same comment twice when the connection drops
+fixture: desk-app
+set: dev
+tags: { complexity: high, area: fullstack, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

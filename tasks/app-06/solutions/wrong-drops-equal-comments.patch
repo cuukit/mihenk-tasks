@@ -1,0 +1,36 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/services/commentService.ts b/server/src/services/commentService.ts
+index 7c114ca..0280ecc 100644
+--- a/server/src/services/commentService.ts
++++ b/server/src/services/commentService.ts
+@@ -28,6 +28,10 @@ export function createCommentService(repos: Repositories, clock: Clock, bus: Eve
+       const ticket = requireTicket(ticketId);
+       const result = validateCommentInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
++      // Sent twice in a row: the first one's answer got lost.
++      const latest = repos.comments.listByTicket(ticketId).findLast((comment) => comment.authorId === userId);
++      const age = latest ? clock.now().getTime() - Date.parse(latest.createdAt) : Infinity;
++      if (latest && latest.body === result.value.body && age < 5 * 60_000) return latest;
+       const comment = repos.comments.insert({
+         ticketId,
+         authorId: userId,
+diff --git a/web/src/components/CommentForm.tsx b/web/src/components/CommentForm.tsx
+index ca98ab1..62df1dd 100644
+--- a/web/src/components/CommentForm.tsx
++++ b/web/src/components/CommentForm.tsx
+@@ -1,4 +1,4 @@
+-import { useState, type FormEvent } from 'react';
++import { useEffect, useState, type FormEvent } from 'react';
+ import type { Comment } from '../../../shared/types.ts';
+ import { validateCommentInput } from '../../../shared/validation.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+@@ -8,7 +8,8 @@ import { FormField } from './FormField.tsx';
+ 
+ export function CommentForm({ ticketId, onPosted }: { ticketId: number; onPosted(comment: Comment): void }) {
+   const api = useApi();
+-  const [body, setBody] = useState('');
++  const [body, setBody] = useState(() => sessionStorage.getItem(`comment-${ticketId}`) ?? '');
++  useEffect(() => sessionStorage.setItem(`comment-${ticketId}`, body), [ticketId, body]);
+   const [fieldError, setFieldError] = useState<string>();
+   const [failure, setFailure] = useState<unknown>();
+   const [sending, setSending] = useState(false);

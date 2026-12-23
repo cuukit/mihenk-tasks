@@ -1,0 +1,58 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/web/src/lib/billingSheet.ts b/web/src/lib/billingSheet.ts
+new file mode 100644
+index 0000000..3fa2762
+--- /dev/null
++++ b/web/src/lib/billingSheet.ts
+@@ -0,0 +1,27 @@
++import { formatHours } from '../../../shared/billing.ts';
++import type { BillingReport } from '../../../shared/reports.ts';
++
++function field(value: string): string {
++  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
++}
++
++/** What Excel would run as a formula is kept as text by an apostrophe. */
++const plain = (value: string) => (/^[=+@-]/.test(value) ? `'${value}` : value);
++
++/** The billing table as CSV, with the byte order mark Excel needs to read it as UTF-8. */
++export function billingSheet({ rows, totalBillableMinutes }: BillingReport): string {
++  const lines = [
++    ['Ticket', 'Title', 'Requester', 'Billable hours'],
++    ...rows.map((row) => [String(row.ticketId), plain(row.title), plain(row.requester), formatHours(row.billableMinutes)]),
++    ['Total', '', '', formatHours(totalBillableMinutes)],
++  ];
++  return '\uFEFF' + lines.map((line) => line.map(field).join(',') + '\r\n').join('');
++}
++
++/** Hands a file made in the page to the browser, as if it had been downloaded. */
++export function saveFile(name: string, text: string): void {
++  const link = document.createElement('a');
++  link.href = encodeURI(`data:text/csv;charset=utf-8,${text}`);
++  link.download = name;
++  link.click();
++}
+diff --git a/web/src/pages/ReportsPage.tsx b/web/src/pages/ReportsPage.tsx
+index bed808d..c3b0c00 100644
+--- a/web/src/pages/ReportsPage.tsx
++++ b/web/src/pages/ReportsPage.tsx
+@@ -8,6 +8,7 @@ import { MONTH_PATTERN } from '../../../shared/reports.ts';
+ import { ApiContext } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
++import { billingSheet, saveFile } from '../lib/billingSheet.ts';
+ import { formatDuration } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ 
+@@ -127,6 +128,11 @@ export class ReportsPage extends Component<object, State> {
+                 </tbody>
+               </table>
+             )}
++            {billing.rows.length > 0 && (
++              <button type="button" onClick={() => saveFile(`billing-${billing.month}.csv`, billingSheet(billing))}>
++                Download for Excel
++              </button>
++            )}
+             <p>Total billable: {formatHours(billing.totalBillableMinutes)} hours</p>
+           </section>
+         )}

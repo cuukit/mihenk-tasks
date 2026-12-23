@@ -1,0 +1,22 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/reports/billingReport.ts b/server/src/reports/billingReport.ts
+index 972e76e..e34eb3a 100644
+--- a/server/src/reports/billingReport.ts
++++ b/server/src/reports/billingReport.ts
+@@ -1,5 +1,5 @@
+ // Finance's monthly billing report: what each ticket costs the department that raised it.
+-import { billableMinutes } from '../../../shared/billing.ts';
++import { BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
+ import type { BillingReport, BillingReportRow } from '../../../shared/reports.ts';
+ import type { TimeEntry } from '../../../shared/types.ts';
+ import type { MemoryDb } from '../repositories/memory/db.ts';
+@@ -19,7 +19,8 @@ export function buildBillingReport(db: MemoryDb, month: string): BillingReport {
+   byTicket.forEach(function (entries, ticketId) {
+     var ticket = db.tickets.get(ticketId);
+     if (!ticket) return;
+-    var minutes = billableMinutes(entries);
++    var spent = entries.reduce(function (sum, entry) { return sum + entry.minutes; }, 0);
++    var minutes = Math.ceil(spent / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
+     total += minutes;
+     rows.push({ ticketId: ticketId, title: ticket.title, requester: ticket.requester, billableMinutes: minutes });
+   });

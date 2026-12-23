@@ -1,0 +1,134 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/web/src/components/FindTicket.tsx b/web/src/components/FindTicket.tsx
+new file mode 100644
+index 0000000..bfc35fa
+--- /dev/null
++++ b/web/src/components/FindTicket.tsx
+@@ -0,0 +1,82 @@
++import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
++import type { TicketSummary } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import type { ApiClient } from '../api/client.ts';
++import { useRouter } from '../router.tsx';
++
++/** All tickets' titles; the finder looks through them here, so every letter is answered at once. */
++async function loadAll(api: ApiClient): Promise<TicketSummary[]> {
++  const all: TicketSummary[] = [];
++  for (let page = 1; ; page += 1) {
++    const { items, total } = await api.listTickets({ page, pageSize: 100 });
++    all.push(...items);
++    if (items.length === 0 || all.length >= total) return all;
++  }
++}
++
++export function FindTicket() {
++  const api = useApi();
++  const { navigate } = useRouter();
++  const root = useRef<HTMLDivElement>(null);
++  const [text, setText] = useState('');
++  const [open, setOpen] = useState(false);
++  const [all, setAll] = useState<TicketSummary[]>();
++
++  useEffect(() => {
++    if (!open) return;
++    const close = (event: MouseEvent) => {
++      if (!root.current?.contains(event.target as Node)) setOpen(false);
++    };
++    document.addEventListener('mousedown', close);
++    return () => document.removeEventListener('mousedown', close);
++  }, [open]);
++
++  function goTo(ticket: TicketSummary) {
++    setOpen(false);
++    setText('');
++    navigate(`/tickets/${ticket.id}`);
++  }
++
++  const wanted = text.trim().toLowerCase();
++  const numbered = all?.filter((ticket) => `${ticket.id}` === wanted.replace(/^#/, '')) ?? [];
++  const named = all?.filter((ticket) => ticket.title.toLowerCase().includes(wanted) && !numbered.includes(ticket)) ?? [];
++  const found = [...numbered, ...named].slice(0, 6);
++
++  function onKeyDown(event: KeyboardEvent) {
++    if (event.key === 'Escape') setOpen(false);
++    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
++    const stops = [...root.current!.querySelectorAll<HTMLElement>('input, li button')];
++    const at = stops.indexOf(document.activeElement as HTMLElement);
++    event.preventDefault();
++    stops[Math.min(Math.max(at + (event.key === 'ArrowDown' ? 1 : -1), 0), stops.length - 1)].focus();
++  }
++
++  return (
++    <div ref={root} className="find-ticket" onKeyDown={onKeyDown}>
++      <input
++        aria-label="Find a ticket"
++        placeholder="Find a ticket"
++        value={text}
++        onFocus={() => {
++          if (!open) loadAll(api).then(setAll, () => setAll(undefined));
++        }}
++        onChange={(event) => {
++          setText(event.target.value);
++          setOpen(true);
++        }}
++      />
++      {open && all && wanted !== '' && (
++        <ol>
++          {found.length === 0 && <li>No tickets match</li>}
++          {found.map((ticket) => (
++            <li key={ticket.id}>
++              <button type="button" onClick={() => goTo(ticket)}>
++                #{ticket.id} {ticket.title}
++              </button>
++            </li>
++          ))}
++        </ol>
++      )}
++    </div>
++  );
++}
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..c279965 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ import { Link } from '../router.tsx';
++import { FindTicket } from './FindTicket.tsx';
+ 
+ export function Layout({ children }: { children: ReactNode }) {
+   const api = useApi();
+@@ -21,6 +22,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/team">Team</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
++        <FindTicket />
+         {me && <span className="me">Signed in as {me.name}</span>}
+       </header>
+       <main>{children}</main>
+diff --git a/web/src/styles.css b/web/src/styles.css
+index e5a57d6..e67ca96 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -15,8 +15,9 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
+ .topbar { display: flex; gap: 1.5rem; align-items: center; padding: 0.75rem 1.5rem; background: #fff; border-bottom: 1px solid #dde1e6; }
+ .topbar nav { display: flex; gap: 1rem; }
+ @media (max-width: 760px) {
+-  /* One line that scrolls sideways, so the menu does not take half a phone. */
+-  .topbar { overflow-x: auto; white-space: nowrap; }
++  /* The menu scrolls sideways, so it does not take half a phone; the bar itself must not cut off the finder's list. */
++  .topbar { flex-wrap: wrap; row-gap: 0.5rem; }
++  .topbar nav { overflow-x: auto; white-space: nowrap; }
+ }
+ .brand { font-weight: 700; text-decoration: none; }
+ .me { margin-left: auto; color: #5b6472; }
+@@ -77,3 +78,8 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .month { display: flex; flex-direction: column; gap: 0.25rem; max-width: 12rem; margin-bottom: 1rem; }
+ .outbox pre { white-space: pre-wrap; font-family: inherit; }
+ .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
++
++.find-ticket { position: relative; }
++.find-ticket ol { position: absolute; left: 0; top: 100%; z-index: 5; margin: 0; padding: 0.25rem; list-style: none; width: 22rem; max-width: 80vw; background: #fff; border: 1px solid #c4cad3; }
++.find-ticket button { display: block; width: 100%; border: 0; text-align: left; }
++.find-ticket button:focus { background: #e8eefc; }

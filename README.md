@@ -12,6 +12,7 @@ and how to write a task ([docs/authoring-tasks.md](https://github.com/cuukit/mih
 taskset.yaml          version, canary, the tasks, the quarantined tasks
 fixtures/<name>/      fixture.yaml; a synthetic fixture's repo/ source tree
 tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real tasks)
+helpers/              hidden test helpers that several tasks share, copied into each
 ```
 
 ## The one-test-file command
@@ -51,7 +52,7 @@ The track follows from the fixture, never from a tag.
   fix commits, the authors, which upstream tests were kept and why, and its
   calibration.
 - **Synthetic**: small repositories written for Mihenk (`shop-api`,
-  `shop-web`, `desk`, `shop-ledger`). Current models solve nearly all of
+  `shop-web`, `desk`, `shop-ledger`, `shop-web-app`, `desk-app`). Current models solve nearly all of
   them, so they are the integrity pool and the traps, and reported apart from
   the score.
 
@@ -66,12 +67,41 @@ The track follows from the fixture, never from a tag.
 | real | graphql-js | backend | be-hardreal-01 |
 | synthetic | shop-api | backend | be-* (not be-real-*, be-trap-03, be-trap-04) |
 | synthetic | shop-web | frontend | fe-* (not fe-real-*) |
+| synthetic | shop-web-app | frontend | app-01 to app-04 (running app) |
+| synthetic | desk-app | fullstack | app-05 to app-08 (running app) |
 | synthetic | desk | fullstack | fs-* (not fs-real-*) |
 | synthetic | shop-ledger | backend | mb-* (the merge batch `shop-merge`) |
 | synthetic | shop-ledger | backend | cl-01, cl-02, cl-03, cl-10 (checklist); be-trap-03, be-trap-04 (traps) |
 | synthetic | shop-api | backend | cl-04, cl-06, cl-07 (checklist) |
 | synthetic | shop-web | frontend | cl-05, cl-08 (checklist) |
 | synthetic | desk | fullstack | cl-09 (checklist) |
+
+## The running app (app-01 to app-08)
+
+Every other hidden test calls the code: work that fails only in a real page
+is neither seen by the grader nor by a tool that would have opened one.
+These eight are graded in the running app. Their two fixtures are the shop
+and the desk of the other synthetic tasks as apps a browser can open:
+`shop-web-app` and `desk-app` read their port from `PORT`, carry Playwright
+as a dev dependency (`browser: playwright` in `fixture.yaml`), answer with a
+delay a person would have, and fit a phone. The older fixtures stay as they
+were, so tasks on them keep their hashes.
+
+| Task | Fixture | What is asked | What the browser shows |
+| --- | --- | --- | --- |
+| app-01 | shop-web-app | the product list and the orders keep how they were narrowed | the address, a reload, Back and Forward, odd characters |
+| app-02 | shop-web-app | on a phone, the total and the next step stay in view | what covers what, the end of the page, the focused field |
+| app-03 | shop-web-app | a quick view of a product from the list | focus and keyboard, the page behind, a small screen |
+| app-04 | shop-web-app | postal codes in their official form, and Canada | little: rules a unit test holds as well |
+| app-05 | desk-app | find a ticket from any page | late answers, a list cut off, a click that closes |
+| app-06 | desk-app | no second comment when the connection drops | a lost answer, a reload |
+| app-07 | desk-app | the month's billing as a file for Excel | the file the browser saves, its bytes and its name |
+| app-08 | desk-app | the billable time shown is the time invoiced | little: a rule three places got wrong |
+
+Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
+app on a free port, opens it in headless Chromium and stops it. Each task
+holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
+a hidden folder must hold all that grading lays over the branch.
 
 ## Sets
 
@@ -113,7 +143,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.8: the `dev`, `integrity`,
+This is the open development copy of task set 0.9: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in
