@@ -83,7 +83,9 @@ The track follows from the fixture, never from a tag.
 | `merge` | the merge batch `shop-merge` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08 |
 | `dev` | everything else: inspected freely while working on a tool | the rest |
 
-The checklist tasks (cl-01 to cl-10, Mihenk's docs/checklist.md) are `dev` tasks whose issue is a numbered list of requirements: six or seven in cl-01 to cl-06, eight or nine in cl-07 to cl-10 (0.8), whose items constrain each other, one easy to overlook and one far from the rest (each task's `solutions/notes.md` says which). Each requirement is proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
+The checklist tasks (cl-01 to cl-10) are `dev` tasks whose issue is a numbered list of requirements: six or seven in cl-01 to cl-06, eight or nine in cl-07 to cl-10 (0.8), whose items constrain each other, one easy to overlook and one far from the rest (each task's `solutions/notes.md` says which). Each requirement is proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
+
+Mihenk no longer measures items one by one: that figure said nothing the task's own outcome did not. These tasks are kept as ordinary synthetic tasks, graded by their whole hidden suite and run only when named with `--task`.
 
 A task that failed admission for a reason of substance is listed under
 `quarantine:` in taskset.yaml with its reason; Mihenk lists it and never runs
