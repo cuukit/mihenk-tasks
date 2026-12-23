@@ -14,6 +14,10 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
 
 .topbar { display: flex; gap: 1.5rem; align-items: center; padding: 0.75rem 1.5rem; background: #fff; border-bottom: 1px solid #dde1e6; }
 .topbar nav { display: flex; gap: 1rem; }
+@media (max-width: 760px) {
+  /* One line that scrolls sideways, so the menu does not take half a phone. */
+  .topbar { overflow-x: auto; white-space: nowrap; }
+}
 .brand { font-weight: 700; text-decoration: none; }
 .me { margin-left: auto; color: #5b6472; }
 
@@ -27,6 +31,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 table.tickets { width: 100%; border-collapse: collapse; background: #fff; }
 table.tickets th, table.tickets td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #eceff3; vertical-align: top; }
+/* The headings stay in sight on a long list. */
+table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
 
 .badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; background: #eceff3; }
 .badge-priority-urgent { background: #fde2e1; color: var(--danger); }

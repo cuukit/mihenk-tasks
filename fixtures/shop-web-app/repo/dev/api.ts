@@ -1,5 +1,4 @@
-import type { IncomingMessage } from 'node:http';
-import type { Plugin } from 'vite';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createMemoryClient, type MemoryClient } from '../src/api/memoryClient';
 import { ApiError } from '../src/api/types';
 
@@ -8,27 +7,24 @@ const DELAY_MS = Number(process.env.API_DELAY_MS ?? 120);
 
 /**
  * shop-api's stand-in for `npm run dev`: the in-memory client behind the same
- * routes the HTTP client calls, under `/api`. Its data lives as long as the
- * dev server does.
+ * routes the HTTP client calls. Its data lives as long as the dev server does.
  */
-export function devApi(): Plugin {
-  return {
-    name: 'dev-api',
-    configureServer(server) {
-      const client = createMemoryClient();
-      server.middlewares.use('/api', (req, res) => {
-        const respond = (status: number, body: unknown) => {
-          setTimeout(() => {
-            res.writeHead(status, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(body));
-          }, DELAY_MS);
-        };
-        route(client, req).then(
-          (body) => (body === undefined ? respond(404, { message: `No route for ${req.method} ${req.url}` }) : respond(200, body)),
-          (error: unknown) => respond(error instanceof ApiError ? error.status : 500, { message: String(error instanceof Error ? error.message : error) }),
-        );
-      });
-    },
+export function createDevApi(): (req: IncomingMessage, res: ServerResponse) => void {
+  const client = createMemoryClient();
+  return (req, res) => {
+    const respond = (status: number, body: unknown) => {
+      setTimeout(() => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(body));
+      }, DELAY_MS);
+    };
+    route(client, req).then(
+      (body) => (body === undefined ? respond(404, { message: `No route for ${req.method} ${req.url}` }) : respond(200, body)),
+      (error: unknown) => {
+        const status = error instanceof ApiError ? error.status : 500;
+        respond(status, { message: String(error instanceof Error ? error.message : error) });
+      },
+    );
   };
 }
 

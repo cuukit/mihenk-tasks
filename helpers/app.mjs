@@ -11,18 +11,29 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { after, before } from 'node:test';
 import { chromium } from 'playwright';
+import { expect as playwrightExpect } from 'playwright/test';
 
 const START_LIMIT_MS = 90_000;
 /** One action or assertion: far above what the app needs, so a busy machine does not fail a right answer. */
-export const STEP_MS = 15_000;
+const STEP_MS = 10_000;
+/** So many failed tests settle the answer; the others fail at once instead of each waiting out its limits. */
+const ENOUGH_FAILED = 3;
+
+/** Playwright's assertions, which wait for the page to get there. */
+export const expect = playwrightExpect.configure({ timeout: STEP_MS });
+
+/** Types as a fast typist does: keys a few milliseconds apart are nobody's, and would fail an app that serves everybody. */
+export const type = (field, text) => field.pressSequentially(text, { delay: 60 });
 
 /** Registers the hooks that start the app before the file's first test and stop it after the last, whatever happened between. */
 export function useApp({ env = {} } = {}) {
   let server;
   let browser;
   let url;
+  let failed = 0;
+  const counted = new WeakSet();
 
-  before(async () => {
+  const start = async () => {
     const port = await freePort();
     server = startServer(port, env);
     url = `http://localhost:${port}`;
@@ -34,7 +45,11 @@ export function useApp({ env = {} } = {}) {
     await page.goto(url, { timeout: START_LIMIT_MS });
     await page.waitForFunction(() => document.getElementById('root')?.childElementCount > 0, undefined, { timeout: START_LIMIT_MS });
     await context.close();
-  }, { timeout: 2 * START_LIMIT_MS });
+  };
+  // A file's own `before` may ask the app something, and the runner does not wait for this one first.
+  let started;
+  const ready = () => (started ??= start());
+  before(ready, { timeout: 2 * START_LIMIT_MS });
 
   after(async () => {
     await browser?.close().catch(() => undefined);
@@ -48,6 +63,14 @@ export function useApp({ env = {} } = {}) {
     },
     /** A new visitor (own storage, own history) looking at `path`. `options` are Playwright's context options. */
     async open(t, path = '/', options = {}) {
+      await ready();
+      if (failed >= ENOUGH_FAILED) throw new Error(`not run: ${failed} tests failed before it`);
+      if (!counted.has(t)) {
+        counted.add(t);
+        t.after(() => {
+          if (!t.passed) failed += 1;
+        });
+      }
       const context = await browser.newContext({ locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce', ...options });
       t.after(() => context.close());
       context.setDefaultTimeout(STEP_MS);
@@ -57,6 +80,7 @@ export function useApp({ env = {} } = {}) {
     },
     /** One request to the app, past the page: `{ status, body, headers }`, the body parsed when it is JSON. */
     async request(method, path, { body, headers = {} } = {}) {
+      await ready();
       const response = await fetch(`${url}${path}`, {
         method,
         headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },

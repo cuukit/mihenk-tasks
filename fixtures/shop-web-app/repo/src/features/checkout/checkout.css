@@ -1,7 +1,8 @@
 .checkout-page { display: grid; grid-template-columns: 1fr 20rem; gap: 2rem; align-items: start; }
-.checkout-form { display: grid; gap: 0.9rem; max-width: 32rem; }
-.checkout-form__row { display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem; }
+.checkout-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; max-width: 32rem; }
+.checkout-form__row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0.75rem; }
+.checkout-form .field { grid-template-columns: minmax(0, 1fr); }
 .checkout-form__error { color: var(--danger); }
 @media (max-width: 760px) {
-  .checkout-page { grid-template-columns: 1fr; }
+  .checkout-page { grid-template-columns: minmax(0, 1fr); }
 }

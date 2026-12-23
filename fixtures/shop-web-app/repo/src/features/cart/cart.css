@@ -19,9 +19,10 @@
 .cart-summary__table td { text-align: end; font-variant-numeric: tabular-nums; }
 .cart-summary__total th, .cart-summary__total td { font-weight: 700; border-top: 1px solid var(--border); padding-top: 0.5rem; }
 .cart-summary__hint { font-size: 0.875rem; color: var(--muted); }
-.cart-page__checkout { margin-top: 1rem; width: 100%; justify-content: center; text-decoration: none; }
+.cart-page__checkout { margin-top: 1rem; width: 100%; box-sizing: border-box; justify-content: center; text-decoration: none; }
 @media (max-width: 760px) {
-  .cart-page { grid-template-columns: 1fr; }
+  .cart-page { grid-template-columns: minmax(0, 1fr); }
+  .cart-line { grid-template-columns: 1fr auto; }
 }
 .cart-line__stock { color: #8a5a00; font-size: 0.8rem; }
 .cart-line__actions { display: inline-flex; flex-direction: column; gap: 0.25rem; }
