@@ -18,6 +18,8 @@ const START_LIMIT_MS = 90_000;
 const STEP_MS = 10_000;
 /** So many failed tests settle the answer; the others fail at once instead of each waiting out its limits. */
 const ENOUGH_FAILED = 3;
+/** What Node and Vite say of a port that somebody listens on. */
+const PORT_TAKEN = /EADDRINUSE|already in use/i;
 
 /** Playwright's assertions, which wait for the page to get there. */
 export const expect = playwrightExpect.configure({ timeout: STEP_MS });
@@ -34,17 +36,32 @@ export function useApp({ env = {} } = {}) {
   const counted = new WeakSet();
 
   const start = async () => {
+    browser = await chromium.launch();
+    for (let again = false; ; again = true) {
+      try {
+        await startApp();
+        return;
+      } catch (error) {
+        const why = server.running ? error : new Error(`the app stopped while starting:\n${await server.lastWords()}`);
+        // Somebody took the port between the question for a free one and the app's start: that says nothing about the app.
+        if (again || !PORT_TAKEN.test(server.output)) throw why;
+        await server.stop();
+      }
+    }
+  };
+  const startApp = async () => {
     const port = await freePort();
     server = startServer(port, env);
     url = `http://localhost:${port}`;
     await answers(url, server);
-    browser = await chromium.launch();
     // The first visit has the dev server compile every module; no test should pay for it.
     const context = await browser.newContext();
     const page = await context.newPage();
     await page.goto(url, { timeout: START_LIMIT_MS });
     await page.waitForFunction(() => document.getElementById('root')?.childElementCount > 0, undefined, { timeout: START_LIMIT_MS });
     await context.close();
+    // Whoever has the port may have answered in the app's place.
+    if (!server.running) throw new Error('the app is gone');
   };
   // A file's own `before` may ask the app something, and the runner does not wait for this one first.
   let started;
@@ -103,7 +120,8 @@ function startServer(port, env) {
   child.stdout.on('data', keep);
   child.stderr.on('data', keep);
   const exited = new Promise((resolve) => {
-    child.once('exit', resolve);
+    // not `exit`: what it said last may still be on its way then
+    child.once('close', resolve);
     child.once('error', (error) => {
       keep(String(error));
       resolve();
@@ -116,6 +134,11 @@ function startServer(port, env) {
       // already gone
     }
   };
+  const within = async (ms) => {
+    let patience;
+    await Promise.race([exited, new Promise((resolve) => (patience = setTimeout(resolve, ms)))]);
+    clearTimeout(patience);
+  };
   const kill = () => signal('SIGKILL');
   process.once('exit', kill);
   return {
@@ -125,20 +148,25 @@ function startServer(port, env) {
     get running() {
       return child.exitCode === null && child.signalCode === null && child.pid !== undefined;
     },
+    /** What it printed, once it has stopped. */
+    async lastWords() {
+      await within(1000);
+      return output;
+    },
     async stop() {
       signal('SIGTERM');
-      await Promise.race([exited, wait(5000)]);
+      await within(5000);
       kill();
       process.removeListener('exit', kill);
     },
   };
 }
 
-/** Resolves when the app answers a page request; throws with its output when it stops or never does. */
+/** Resolves when the app answers a page request; throws when it stops or never does. */
 async function answers(url, server) {
   const deadline = Date.now() + START_LIMIT_MS;
   while (Date.now() < deadline) {
-    if (!server.running) throw new Error(`the app stopped while starting:\n${server.output}`);
+    if (!server.running) throw new Error('the app is gone');
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { accept: 'text/html' } });
       await response.arrayBuffer();
@@ -151,16 +179,18 @@ async function answers(url, server) {
   throw new Error(`the app did not answer on ${url}:\n${server.output}`);
 }
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref());
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A port nothing listens on, asked of the system. */
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
+/** A port nothing listens on, below those the system hands out by itself: nobody gets it by chance while the app is starting. */
+async function freePort() {
+  for (let tries = 0; tries < 50; tries += 1) {
+    const port = 20_000 + Math.floor(Math.random() * 20_000);
+    const free = await new Promise((resolve) => {
+      const probe = createServer();
+      probe.once('error', () => resolve(false));
+      probe.listen(port, () => probe.close(() => resolve(true)));
     });
-  });
+    if (free) return port;
+  }
+  throw new Error('no free port between 20000 and 40000');
 }
