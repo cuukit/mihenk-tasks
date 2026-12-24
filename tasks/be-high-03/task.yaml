@@ -1,8 +1,0 @@
-id: be-high-03
-title: Cursor pagination for every list endpoint
-fixture: shop-api
-set: dev
-tags: { complexity: high, area: backend, kind: feature }
-expect: solved
-budget: { minutes: 150 }
-grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

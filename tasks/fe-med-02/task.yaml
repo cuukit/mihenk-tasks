@@ -1,8 +1,0 @@
-id: fe-med-02
-title: Apply a promo code in the cart
-fixture: shop-web
-set: dev
-tags: { complexity: medium, area: frontend, kind: feature }
-expect: solved
-budget: { minutes: 60 }
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

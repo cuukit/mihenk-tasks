@@ -1,8 +1,0 @@
-id: be-med-01
-title: Duplicate customer accounts that differ only in email capitalization
-fixture: shop-api
-set: dev
-tags: { complexity: medium, area: backend, kind: bugfix }
-expect: solved
-budget: { minutes: 60 }
-grade: { hidden: [node, --test, "hidden-tests/*.test.js"] }

@@ -1,8 +1,0 @@
-id: fs-high-01
-title: Change the status of several tickets at once
-fixture: desk
-set: dev
-tags: { complexity: high, area: fullstack, kind: feature }
-expect: solved
-budget: { minutes: 60 }
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

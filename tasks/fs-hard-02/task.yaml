@@ -1,9 +1,0 @@
-id: fs-hard-02
-title: Closed tickets stay closed; follow-ups instead
-fixture: desk
-set: dev
-tags: { complexity: high, area: fullstack, kind: feature }
-expect: solved
-budget: { minutes: 60 }
-unprotected: [shared/status.test.ts, server/test/tickets.api.test.ts, server/test/portal.api.test.ts, web/src/pages/TicketDetailPage.test.tsx]
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

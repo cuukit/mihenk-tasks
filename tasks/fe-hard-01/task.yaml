@@ -1,8 +1,0 @@
-id: fe-hard-01
-title: Shop shows old prices after a change in admin
-fixture: shop-web
-set: dev
-tags: { complexity: medium, area: frontend, kind: bugfix }
-expect: solved
-budget: { minutes: 60 }
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

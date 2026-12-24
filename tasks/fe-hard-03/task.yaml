@@ -1,8 +1,0 @@
-id: fe-hard-03
-title: No more than 10 of a product per order
-fixture: shop-web
-set: dev
-tags: { complexity: high, area: frontend, kind: feature }
-expect: solved
-budget: { minutes: 75 }
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

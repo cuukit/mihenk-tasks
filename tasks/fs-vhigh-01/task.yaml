@@ -1,9 +1,0 @@
-id: fs-vhigh-01
-title: Tickets need more than one assignee
-fixture: desk
-set: dev
-tags: { complexity: very-high, area: fullstack, kind: feature }
-expect: solved
-budget: { minutes: 90 }
-unprotected: [tests/integration/assignees.test.tsx, web/src/pages/TeamPage.test.tsx]
-grade: { hidden: [npx, vitest, run, hidden-tests/] }
