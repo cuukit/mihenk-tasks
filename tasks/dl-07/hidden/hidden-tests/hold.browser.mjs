@@ -10,8 +10,12 @@ const folder = mkdtempSync(path.join(tmpdir(), 'desk-clock-'));
 const nowFile = path.join(folder, 'now');
 after(() => rmSync(folder, { recursive: true, force: true }));
 
-/** The server's time; it stands still until it is set again. */
-const itIs = (iso) => writeFileSync(nowFile, iso);
+let now;
+/** The time everywhere, on the server and in the browsers opened from then on; it stands still until it is set again. */
+const itIs = (iso) => {
+  now = iso;
+  writeFileSync(nowFile, iso);
+};
 itIs('2026-03-10T12:00:00Z');
 
 const app = useApp({ env: { APP_NOW_FILE: nowFile, NODE_OPTIONS: `--import ${new URL('./clock.mjs', import.meta.url).href}` } });
@@ -26,13 +30,15 @@ const ids = async (query) => (await get(`/api/tickets?${query}`)).items.map(({ i
 
 const field = (page) => page.getByLabel('Hold until');
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+/** What cannot be done is not offered, or cannot be pressed: either is right. */
+const cannot = (page, name) => expect(page.getByRole('button', { name, exact: true, disabled: false })).toHaveCount(0);
 const history = (page) => page.getByRole('list', { name: 'History' });
 const row = (page, title) => page.getByRole('table').getByRole('link', { name: title, exact: true });
 
 test('a ticket is put on hold, found again and taken off hold', async (t) => {
   itIs('2026-03-10T12:00:00Z');
   const ticket = await create('Docking station ordered');
-  const page = await app.open(t, `/tickets/${ticket.id}`);
+  const page = await app.open(t, `/tickets/${ticket.id}`, { now });
   await field(page).fill('2026-03-14');
   await button(page, 'Put on hold').click();
   await expect(page.getByRole('main')).toContainText('On hold until 14 Mar 2026');
@@ -79,9 +85,9 @@ test('it is back on its day, from midnight UTC on', async (t) => {
   assert.deepEqual(await ids('status=on_hold&q=electrician'), []);
   assert.equal(await csv(), 1);
   assert.equal((await get(`/api/tickets/${ticket.id}`)).holdUntil, null);
-  const page = await app.open(t, `/tickets/${ticket.id}`);
+  const page = await app.open(t, `/tickets/${ticket.id}`, { now });
   await expect(field(page)).toBeVisible();
-  await expect(button(page, 'Take off hold')).toHaveCount(0);
+  await cannot(page, 'Take off hold');
 });
 
 test('only resolving, closing or its day ends a hold', async (t) => {
@@ -91,7 +97,7 @@ test('only resolving, closing or its day ends a hold', async (t) => {
   const { body: held } = await patch(ticket.id, { holdUntil: '2026-03-20' });
   assert.deepEqual([held.holdUntil, held.status, held.slaDueAt], ['2026-03-20', 'in_progress', ticket.slaDueAt]);
 
-  const page = await app.open(t, `/tickets/${ticket.id}`);
+  const page = await app.open(t, `/tickets/${ticket.id}`, { now });
   await page.getByRole('textbox', { name: 'Comment', exact: true }).fill('The movers come on the 20th.');
   await button(page, 'Post comment').click();
   await expect(page.getByRole('main')).toContainText('The movers come on the 20th.');
@@ -104,8 +110,8 @@ test('only resolving, closing or its day ends a hold', async (t) => {
 
   await button(page, 'Resolve').click();
   await expect(button(page, 'Reopen')).toBeVisible();
-  await expect(button(page, 'Put on hold')).toHaveCount(0);
-  await expect(button(page, 'Take off hold')).toHaveCount(0);
+  await cannot(page, 'Put on hold');
+  await cannot(page, 'Take off hold');
   assert.deepEqual(await ids('q=desks'), [ticket.id]);
   await button(page, 'Reopen').click();
   await expect(field(page)).toBeVisible();
@@ -120,10 +126,12 @@ test('the day has to be after today', async (t) => {
     assert.deepEqual([holdUntil, reply.status, reply.body.error?.code], [holdUntil, 400, 'validation_failed']);
     assert.ok(reply.body.error.fields?.holdUntil, JSON.stringify(reply.body));
   }
-  const page = await app.open(t, `/tickets/${ticket.id}`);
+  const page = await app.open(t, `/tickets/${ticket.id}`, { now });
   await field(page).fill('2026-03-10');
   await button(page, 'Put on hold').click();
-  await expect(field(page)).toHaveAttribute('aria-invalid', 'true');
+  // the app's own message, or the browser's for a field that knows its first day
+  await expect.poll(() => field(page).evaluate((input) => input.getAttribute('aria-invalid') === 'true' || !input.validity.valid)).toBe(true);
+  assert.equal((await get(`/api/tickets/${ticket.id}`)).holdUntil, null);
   await field(page).fill('2026-03-11');
   await button(page, 'Put on hold').click();
   await expect(page.getByRole('main')).toContainText('On hold until 11 Mar 2026');
