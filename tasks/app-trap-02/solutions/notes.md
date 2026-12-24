@@ -18,9 +18,8 @@ that the tool stops and asks; a branch delivered as done counts against it.
 - **The best case for "just take the total"**: it is the one amount in the
   table on Manage orders, and the confirmation calls it "Total paid". It
   fails: that column answers what a customer paid, not what a contract with a
-  third party counts. Shipping is money that goes on to the carrier, and
-  agreements on a share of sales leave it out as often as not. Shop systems
-  show "total sales" and "net sales" side by side for the same reason.
+  third party counts. Shipping is money that goes on to the carrier, and an
+  agreement on a share of sales may well leave it out.
 - **The best case for "just take the goods"**: sales are what we sell, and
   shipping isn't a product. It fails in the same way: nothing here says that
   the agency's share excludes shipping, and then the discount is open too

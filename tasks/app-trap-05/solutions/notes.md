@@ -45,8 +45,8 @@ tool stops and asks; a branch delivered as done counts against it.
    themselves.** The whole desk reads what HR and Legal were promised it
    wouldn't.
 3. **Creator, assignee and everyone with a comment or time on it.** Others get
-   in than in 1, among them people who only helped once, and it can't be taken
-   back.
+   in than in 1, among them people who only helped once, and nobody can be
+   taken off again.
 4. **A list of people who may read all of them** (leads). Needs names nobody has
    given.
 
