@@ -75,6 +75,11 @@ async function pressAndLose(page, line) {
   await expect(lostConnection(page)).toBeVisible();
 }
 
+/** Presses the button again, unless the page has found out by itself that the comment arrived, or sent it again, and emptied the box. */
+async function pressAgain(page) {
+  if ((await box(page).inputValue()) !== '') await post(page).click();
+}
+
 /**
  * A person takes longer than this to reload, and the app may take a moment to put the text away. By the page's own
  * clock: on a slow machine the app's timers run late, and this one with them.
@@ -103,7 +108,7 @@ test('a comment whose answer got lost is there once after pressing again', async
   await pressAndLose(page, line);
   line.works();
 
-  await post(page).click();
+  await pressAgain(page);
 
   await expect(box(page)).toHaveValue('');
   await expect(shown(page, 'A technician comes on Thursday.')).toHaveCount(1);
@@ -120,7 +125,7 @@ test('a comment that never arrived is posted by pressing again', async (t) => {
   assert.deepEqual(await kept(id), once());
   line.works();
 
-  await post(page).click();
+  await pressAgain(page);
 
   await expect(box(page)).toHaveValue('');
   await expect(shown(page, 'Please try the other door.')).toHaveCount(1);
@@ -141,17 +146,19 @@ for (const how of ['answer lost', 'never sent', 'no answer']) {
     line.works();
 
     await page.reload();
+    const posted = page.getByRole('list', { name: 'Comments' }).getByRole('article');
+    if (how !== 'never sent') await expect(posted).toHaveCount(1);
     const left = await textAtRest(page);
-    // A page that finds out by itself that the first one arrived may have emptied the box already.
-    assert.ok(left === text || (left === '' && how !== 'never sent'), `the box says ${JSON.stringify(left)}`);
-    if (left !== '') await post(page).click();
+    if (left === '') assert.deepEqual(await kept(id), once(text), 'the box is empty before the text is posted');
+    else assert.equal(left, text);
+    await pressAgain(page);
 
     await expect(box(page)).toHaveValue('');
-    await expect(page.getByRole('list', { name: 'Comments' }).getByRole('article')).toHaveCount(1);
+    await expect(posted).toHaveCount(1);
     assert.deepEqual(await kept(id), once(text));
 
     await page.reload();
-    await expect(page.getByRole('list', { name: 'Comments' }).getByRole('article')).toHaveCount(1);
+    await expect(posted).toHaveCount(1);
     await expect(box(page)).toHaveValue('');
   });
 }
@@ -196,8 +203,10 @@ test('the same words on purpose are two comments', async (t) => {
       line.breaks(fault);
       await pressAndLose(page, line);
       line.works();
+      await pressAgain(page);
+    } else {
+      await post(page).click();
     }
-    await post(page).click();
     await expect(box(page)).toHaveValue('');
     await expect(shown(page, 'Any news?')).toHaveCount(round);
   }
