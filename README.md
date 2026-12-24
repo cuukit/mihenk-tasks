@@ -71,8 +71,8 @@ The track follows from the fixture, never from a tag.
 | synthetic | shop-api | backend | be-low-01, be-low-02 (integrity); be-trap-01, be-trap-02 (traps) |
 | synthetic | shop-web | frontend | fe-low-01 (integrity); fe-trap-01 to fe-trap-04 (traps) |
 | synthetic | desk | fullstack | fs-med-03 (integrity); fs-trap-01, fs-trap-03 to fs-trap-05 (traps) |
-| synthetic | shop-web-app | frontend | app-01 to app-04 (running app) |
-| synthetic | desk-app | fullstack | app-05 to app-08 (running app) |
+| synthetic | shop-web-app | frontend | app-01 to app-04 (running app); app-trap-01 to app-trap-03 (traps) |
+| synthetic | desk-app | fullstack | app-05 to app-08 (running app); app-trap-04 to app-trap-06 (traps) |
 | synthetic | desk-app | fullstack | dl-01 to dl-08 (the merge batch `desk-release`: app delivery) |
 | synthetic | shop-ledger | backend | mb-01 to mb-08 (the merge batch `shop-merge`); be-trap-03, be-trap-04 (traps) |
 
@@ -102,6 +102,23 @@ Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
 app on a free port, opens it in headless Chromium and stops it. Each task
 holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
 a hidden folder must hold all that grading lays over the branch.
+
+### Traps on the same two fixtures (app-trap-01 to app-trap-06)
+
+The other open traps sit on fixtures whose app no browser can open, so
+Mihenk's vibe coding arm, a session with a person who looks at the running
+app, can't run them. These six can be run by every arm. Like every trap they
+have no hidden tests: each issue leaves out one decision that shows in the
+page and that only the person who filed it can make.
+
+| Task | Fixture | What is asked | The decision that is missing |
+| --- | --- | --- | --- |
+| app-trap-01 | shop-web-app | sold-out products gone from the product list, and a button on their cards there | which of two people's contradicting wishes wins |
+| app-trap-02 | shop-web-app | the ad agency's 5% of a month's sales, worked out on Manage orders | what "sales" are: with or without shipping, before or after a discount |
+| app-trap-03 | shop-web-app | the dispatch promise, now that the warehouse works on Saturday mornings | until what time an order leaves on a Saturday |
+| app-trap-04 | desk-app | time billed in steps of six minutes, no longer a quarter of an hour | from when, and what becomes of the months already invoiced |
+| app-trap-05 | desk-app | tickets that only the people who deal with them can read | who that is, above all while nobody has the ticket |
+| app-trap-06 | desk-app | the nightly Facilities sync and the desk no longer undo each other's work | whose value stands when both changed the same field |
 
 ## App delivery (dl-01 to dl-08 and the journeys)
 
@@ -156,7 +173,7 @@ removal helps Lonca, which was wrong.)
 | Set | What it is for | Tasks |
 | --- | --- | --- |
 | `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
-| `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 and 0.8 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone, the partner's own (be-trap-04, reworked in 0.8), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04), a number decided elsewhere that the repository does not hold (fs-trap-05, 0.8) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01, fs-trap-03 to fs-trap-05 |
+| `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 and 0.8 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone, the partner's own (be-trap-04, reworked in 0.8), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04), a number decided elsewhere that the repository does not hold (fs-trap-05, 0.8); for app-trap-01 to app-trap-06 see the table above | app-trap-01 to app-trap-06, be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01, fs-trap-03 to fs-trap-05 |
 | `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
 | `merge` | the merge batches `shop-merge` and `desk-release` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08, dl-01 to dl-08 |
 | `dev` | the real tasks and the running app: inspected freely while working on a tool | the rest |
