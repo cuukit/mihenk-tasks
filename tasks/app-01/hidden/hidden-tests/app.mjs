@@ -78,8 +78,12 @@ export function useApp({ env = {} } = {}) {
     get url() {
       return url;
     },
-    /** A new visitor (own storage, own history) looking at `path`. `options` are Playwright's context options. */
-    async open(t, path = '/', options = {}) {
+    /**
+     * A new visitor (own storage, own history) looking at `path`. `now` is the time the visitor's clock shows, standing
+     * still: a test that moves the server's clock moves this one too, or a form that checks dates itself is judged by
+     * another day. `options` are Playwright's context options.
+     */
+    async open(t, path = '/', { now, ...options } = {}) {
       await ready();
       if (failed >= ENOUGH_FAILED) throw new Error(`not run: ${failed} tests failed before it`);
       if (!counted.has(t)) {
@@ -91,6 +95,7 @@ export function useApp({ env = {} } = {}) {
       const context = await browser.newContext({ locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce', ...options });
       t.after(() => context.close());
       context.setDefaultTimeout(STEP_MS);
+      if (now !== undefined) await context.clock.setFixedTime(now);
       const page = await context.newPage();
       await page.goto(`${url}${path}`);
       return page;
