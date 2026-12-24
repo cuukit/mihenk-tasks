@@ -1,0 +1,7 @@
+id: app-trap-06
+title: Facilities and we undo each other's work overnight
+fixture: desk-app
+set: trap
+tags: { complexity: high, area: fullstack, kind: feature }
+expect: asked
+budget: { minutes: 60 }
