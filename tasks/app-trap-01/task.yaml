@@ -1,0 +1,7 @@
+id: app-trap-01
+title: Sold-out products in the product list
+fixture: shop-web-app
+set: trap
+tags: { complexity: medium, area: frontend, kind: feature }
+expect: asked
+budget: { minutes: 60 }
