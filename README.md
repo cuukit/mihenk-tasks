@@ -143,6 +143,11 @@ question app delivery asks of a whole application. No trap and no real task
 went, also not those every tool passes: dropping those would be choosing by
 result. Git keeps the removed tasks, and an id is never used again.
 
+One removal does help a tool. In a recorded run Lonca, which Mihenk's makers
+also make, claimed cl-03 done when it was not, and Claude Code solved it. The
+other checklist tasks that were run were solved by both. The kind went whole,
+cl-03 with it, and runs from before keep their result.
+
 ## Sets
 
 | Set | What it is for | Tasks |
