@@ -1,0 +1,346 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 4cc5a47..4ab3f4d 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -5,6 +5,7 @@ import { ClockProvider, type Now } from './hooks/useClock.tsx';
+ import { DepartmentsProvider } from './hooks/useDepartments.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
++import { DepartmentsPage } from './pages/DepartmentsPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
+ import { NewTicketPage } from './pages/NewTicketPage.tsx';
+ import { NotFoundPage } from './pages/NotFoundPage.tsx';
+@@ -34,6 +35,7 @@ function Routes() {
+   if (matchPath('/dashboard', path)) return <DashboardPage />;
+   if (matchPath('/reports', path)) return <ReportsPage />;
+   if (matchPath('/team', path)) return <TeamPage />;
++  if (matchPath('/departments', path)) return <DepartmentsPage />;
+   if (matchPath('/outbox', path)) return <OutboxPage />;
+   const edit = ticketId(matchPath('/tickets/:id/edit', path));
+   if (edit !== null) return <EditTicketPage key={edit} id={edit} />;
+diff --git a/web/src/components/DepartmentForm.tsx b/web/src/components/DepartmentForm.tsx
+new file mode 100644
+index 0000000..dccf88a
+--- /dev/null
++++ b/web/src/components/DepartmentForm.tsx
+@@ -0,0 +1,71 @@
++import { useState, type FormEvent } from 'react';
++import type { DepartmentInput } from '../../../shared/types.ts';
++import { validateDepartmentInput, type FieldErrors } from '../../../shared/validation.ts';
++import { ApiError } from '../api/client.ts';
++import { toDepartmentInput, type DepartmentFormValues } from '../lib/departmentFormValues.ts';
++import { ErrorMessage } from './ErrorMessage.tsx';
++import { FormField } from './FormField.tsx';
++
++interface DepartmentFormProps {
++  /** The form's accessible name. */
++  label: string;
++  initialValues: DepartmentFormValues;
++  submitLabel: string;
++  /** Rejects when it could not be saved; the form then keeps what was typed. */
++  onSubmit(input: DepartmentInput): Promise<void>;
++  onCancel?(): void;
++}
++
++export function DepartmentForm({ label, initialValues, submitLabel, onSubmit, onCancel }: DepartmentFormProps) {
++  const [values, setValues] = useState(initialValues);
++  const [errors, setErrors] = useState<FieldErrors>({});
++  const [failure, setFailure] = useState<unknown>();
++  const [saving, setSaving] = useState(false);
++
++  function set(key: keyof DepartmentFormValues, value: string) {
++    setValues((current) => ({ ...current, [key]: value }));
++  }
++
++  async function handleSubmit(event: FormEvent) {
++    event.preventDefault();
++    setFailure(undefined);
++    const result = validateDepartmentInput(toDepartmentInput(values));
++    setErrors(result.ok ? {} : result.errors);
++    if (!result.ok) return;
++    setSaving(true);
++    try {
++      await onSubmit(result.value);
++      setValues(initialValues);
++    } catch (error) {
++      if (error instanceof ApiError && Object.keys(error.fields).length > 0) setErrors(error.fields);
++      else setFailure(error);
++    } finally {
++      setSaving(false);
++    }
++  }
++
++  return (
++    <form className="department-form" aria-label={label} onSubmit={handleSubmit} noValidate>
++      <FormField label="Name" error={errors.name}>
++        {(control) => <input {...control} value={values.name} onChange={(event) => set('name', event.target.value)} />}
++      </FormField>
++      <FormField label="Cost centre" hint="For example CC-4100" error={errors.costCentre}>
++        {(control) => <input {...control} value={values.costCentre} onChange={(event) => set('costCentre', event.target.value)} />}
++      </FormField>
++      <FormField label="Email domains" hint="Separate several with commas, for example: sales.acme.example" error={errors.domains}>
++        {(control) => <input {...control} value={values.domains} onChange={(event) => set('domains', event.target.value)} />}
++      </FormField>
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <div className="actions">
++        <button type="submit" disabled={saving}>
++          {submitLabel}
++        </button>
++        {onCancel && (
++          <button type="button" onClick={onCancel}>
++            Cancel
++          </button>
++        )}
++      </div>
++    </form>
++  );
++}
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..c8ba521 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -18,6 +18,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/tickets">Tickets</Link>
+           <Link to="/tickets/new">New ticket</Link>
+           <Link to="/reports">Reports</Link>
++          <Link to="/departments">Departments</Link>
+           <Link to="/team">Team</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
+diff --git a/web/src/lib/departmentFormValues.ts b/web/src/lib/departmentFormValues.ts
+new file mode 100644
+index 0000000..66de72d
+--- /dev/null
++++ b/web/src/lib/departmentFormValues.ts
+@@ -0,0 +1,26 @@
++import type { Department, DepartmentInput } from '../../../shared/types.ts';
++
++/** What the department form edits, as typed. */
++export interface DepartmentFormValues {
++  name: string;
++  costCentre: string;
++  /** Comma-separated. */
++  domains: string;
++}
++
++export const EMPTY_DEPARTMENT: DepartmentFormValues = { name: '', costCentre: '', domains: '' };
++
++export function formValuesFromDepartment(department: Department): DepartmentFormValues {
++  return { name: department.name, costCentre: department.costCentre, domains: department.domains.join(', ') };
++}
++
++export function toDepartmentInput(values: DepartmentFormValues): DepartmentInput {
++  return {
++    name: values.name,
++    costCentre: values.costCentre,
++    domains: values.domains
++      .split(',')
++      .map((domain) => domain.trim())
++      .filter((domain) => domain !== ''),
++  };
++}
+diff --git a/web/src/pages/DepartmentsPage.test.tsx b/web/src/pages/DepartmentsPage.test.tsx
+new file mode 100644
+index 0000000..b54ad50
+--- /dev/null
++++ b/web/src/pages/DepartmentsPage.test.tsx
+@@ -0,0 +1,58 @@
++import { screen, within } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { apiRequest, renderApp, startServer, type TestServer } from '../../../tests/support/harness.tsx';
++
++describe('DepartmentsPage', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer({ seed: false });
++    await apiRequest(server, 'POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] });
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  const rows = () =>
++    within(screen.getByRole('table', { name: 'Departments' }))
++      .getAllByRole('row')
++      .slice(1)
++      .map((row) => [within(row).getByRole('rowheader'), ...within(row).getAllByRole('cell').slice(0, 3)].map((cell) => cell.textContent));
++
++  it('adds a department and empties the form', async () => {
++    const { user } = renderApp(server, { path: '/departments' });
++    await screen.findByRole('row', { name: /Sales/ });
++    await user.type(screen.getByLabelText('Name'), 'Workshop');
++    await user.type(screen.getByLabelText('Cost centre'), 'CC-4300');
++    await user.type(screen.getByLabelText('Email domains'), 'mkt.acme.example, press.acme.example');
++    await user.click(screen.getByRole('button', { name: 'Add department' }));
++    await expect.poll(rows).toEqual([
++      ['Sales', 'CC-4100', 'sales.acme.example', 'Active'],
++      ['Workshop', 'CC-4300', 'mkt.acme.example, press.acme.example', 'Active'],
++    ]);
++    expect(screen.getByLabelText('Name')).toHaveValue('');
++  });
++
++  it('shows what is wrong at the field and keeps what was typed', async () => {
++    const { user } = renderApp(server, { path: '/departments' });
++    await user.type(await screen.findByLabelText('Name'), 'sales');
++    await user.type(screen.getByLabelText('Cost centre'), 'CC-1000');
++    await user.click(screen.getByRole('button', { name: 'Add department' }));
++    await expect.poll(() => screen.getByLabelText('Name').getAttribute('aria-invalid')).toBe('true');
++    expect(screen.getByLabelText('Name')).toHaveAccessibleDescription('Another department already has this name.');
++    expect(screen.getByLabelText('Name')).toHaveValue('sales');
++  });
++
++  it('edits and deactivates a department', async () => {
++    const { user } = renderApp(server, { path: '/departments' });
++    await user.click(await screen.findByRole('button', { name: 'Edit Sales' }));
++    const name = screen.getByLabelText('Name');
++    expect(name).toHaveValue('Sales');
++    await user.type(name, ' EMEA');
++    await user.click(screen.getByRole('button', { name: 'Save' }));
++    await user.click(await screen.findByRole('button', { name: 'Deactivate Sales EMEA' }));
++    await expect.poll(rows).toEqual([['Sales EMEA', 'CC-4100', 'sales.acme.example', 'Inactive']]);
++    expect(await screen.findByRole('button', { name: 'Reactivate Sales EMEA' })).toBeEnabled();
++  });
++});
+diff --git a/web/src/pages/DepartmentsPage.tsx b/web/src/pages/DepartmentsPage.tsx
+new file mode 100644
+index 0000000..c48aac6
+--- /dev/null
++++ b/web/src/pages/DepartmentsPage.tsx
+@@ -0,0 +1,119 @@
++import { useState } from 'react';
++import type { Department, DepartmentPatch } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { DepartmentForm } from '../components/DepartmentForm.tsx';
++import { ErrorMessage } from '../components/ErrorMessage.tsx';
++import { Loading } from '../components/Loading.tsx';
++import { useDepartments } from '../hooks/useDepartments.tsx';
++import { EMPTY_DEPARTMENT, formValuesFromDepartment } from '../lib/departmentFormValues.ts';
++
++export function DepartmentsPage() {
++  const api = useApi();
++  // Shared with the ticket pages: what changes here has to show there too.
++  const { departments: known, loaded, error, reload } = useDepartments();
++  const [added, setAdded] = useState<Department[]>([]);
++  const departments = [...known.filter(({ id }) => !added.some((other) => other.id === id)), ...added];
++  const [editing, setEditing] = useState<Department>();
++  const [failure, setFailure] = useState<unknown>();
++  const [busy, setBusy] = useState<number>();
++
++  async function save(id: number, patch: DepartmentPatch) {
++    const saved = await api.updateDepartment(id, patch);
++    setAdded((current) => current.map((department) => (department.id === id ? saved : department)));
++    reload();
++  }
++
++  async function setActive(department: Department, active: boolean) {
++    setFailure(undefined);
++    setBusy(department.id);
++    try {
++      await save(department.id, { active });
++    } catch (problem) {
++      setFailure(problem);
++    } finally {
++      setBusy(undefined);
++    }
++  }
++
++  return (
++    <section>
++      <h1>Departments</h1>
++      <p>Tickets are billed to the department they belong to. One that is closed down is made inactive, so that old tickets keep it.</p>
++      {error && <ErrorMessage error={error} />}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      {!error && !loaded && <Loading label="Loading the departments…" />}
++      {loaded && (
++        <table className="departments" aria-label="Departments">
++          <thead>
++            <tr>
++              <th scope="col">Name</th>
++              <th scope="col">Cost centre</th>
++              <th scope="col">Email domains</th>
++              <th scope="col">Status</th>
++              <th scope="col">
++                <span className="visually-hidden">Actions</span>
++              </th>
++            </tr>
++          </thead>
++          <tbody>
++            {departments.map((department) => (
++              <tr key={department.id}>
++                <th scope="row">{department.name}</th>
++                <td>{department.costCentre}</td>
++                <td>{department.domains.join(', ')}</td>
++                <td>{department.active ? 'Active' : 'Inactive'}</td>
++                <td>
++                  <div className="actions">
++                    <button type="button" aria-label={`Edit ${department.name}`} onClick={() => setEditing(department)}>
++                      Edit
++                    </button>
++                    <button
++                      type="button"
++                      disabled={busy === department.id}
++                      aria-label={`${department.active ? 'Deactivate' : 'Reactivate'} ${department.name}`}
++                      onClick={() => setActive(department, !department.active)}
++                    >
++                      {department.active ? 'Deactivate' : 'Reactivate'}
++                    </button>
++                  </div>
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      )}
++
++      {editing ? (
++        <>
++          <h2>Edit {editing.name}</h2>
++          <DepartmentForm
++            key={editing.id}
++            label={`Edit ${editing.name}`}
++            initialValues={formValuesFromDepartment(editing)}
++            submitLabel="Save"
++            onSubmit={async (input) => {
++              await save(editing.id, input);
++              setEditing(undefined);
++            }}
++            onCancel={() => setEditing(undefined)}
++          />
++        </>
++      ) : (
++        <>
++          <h2>Add a department</h2>
++          <DepartmentForm
++            key="new"
++            label="Add a department"
++            initialValues={EMPTY_DEPARTMENT}
++            submitLabel="Add department"
++            onSubmit={async (input) => {
++              const created = await api.createDepartment(input);
++              setAdded((current) => [...current, created]);
++              reload();
++            }}
++          />
++        </>
++      )}
++    </section>
++  );
++}
+diff --git a/web/src/styles.css b/web/src/styles.css
+index e5a57d6..1c26cc7 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -72,8 +72,8 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .tile strong { display: block; font-size: 2rem; }
+ .tile-breached strong { color: var(--danger); }
+ .as-of { color: #5b6472; }
+-.reports table, table.team { width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 1rem; }
+-.reports th, .reports td, table.team th, table.team td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #eceff3; }
++.reports table, table.team, table.departments { width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 1rem; }
++.reports th, .reports td, table.team th, table.team td, table.departments th, table.departments td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #eceff3; }
+ .month { display: flex; flex-direction: column; gap: 0.25rem; max-width: 12rem; margin-bottom: 1rem; }
+ .outbox pre { white-space: pre-wrap; font-family: inherit; }
+ .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

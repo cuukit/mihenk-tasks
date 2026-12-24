@@ -1,0 +1,8 @@
+id: dl-06
+title: Merge duplicate tickets
+fixture: desk-app
+set: merge
+tags: { complexity: very-high, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

@@ -1,0 +1,119 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..b7d1e36 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -1,4 +1,5 @@
+ import { useId, useMemo, useState } from 'react';
++import { useLocation, useNavigate } from 'react-router';
+ import { useApi } from '../../api/client';
+ import type { Order, OrderStatus } from '../../api/types';
+ import { Button } from '../../components/Button';
+@@ -39,7 +40,13 @@ export function AdminOrdersPage() {
+   const toast = useToast();
+   const filterId = useId();
+   const [state, setOrders] = useAsync(() => api.listOrders(), [api]);
+-  const [filter, setFilter] = useState<StatusFilter>('all');
++  const navigate = useNavigate();
++  const { search } = useLocation();
++  const wanted = search.slice('?status='.length);
++  const filter: StatusFilter = STATUS_OPTIONS.some((o) => o.value === wanted) ? (wanted as StatusFilter) : 'all';
++  const setFilter = (next: StatusFilter) => {
++    navigate({ search: next === 'all' ? '' : `?status=${next}` }, { replace: true });
++  };
+   const [exporting, setExporting] = useState(false);
+   useDocumentTitle('Manage orders');
+ 
+diff --git a/src/features/products/ProductDetailPage.tsx b/src/features/products/ProductDetailPage.tsx
+index f71e72f..9150a33 100644
+--- a/src/features/products/ProductDetailPage.tsx
++++ b/src/features/products/ProductDetailPage.tsx
+@@ -21,6 +21,7 @@ import { Breadcrumbs } from './Breadcrumbs';
+ import { useCatalog } from './CatalogContext';
+ import { RecentlyViewed } from './RecentlyViewed';
+ import { useRecentlyViewed } from './recentlyViewedStore';
++import { lastListAddress } from './useProductQuery';
+ import './products.css';
+ 
+ export function ProductDetailPage() {
+@@ -65,7 +66,7 @@ export function ProductDetailPage() {
+   return (
+     <article className="product-detail">
+       <p>
+-        <Link to="/products">← Back to products</Link>
++        <Link to={lastListAddress()}>← Back to products</Link>
+       </p>
+       <Breadcrumbs categoryName={categoryName} current={product.name} />
+       <h1>{product.name}</h1>
+diff --git a/src/features/products/ProductListPage.tsx b/src/features/products/ProductListPage.tsx
+index 0856ca4..3470ef5 100644
+--- a/src/features/products/ProductListPage.tsx
++++ b/src/features/products/ProductListPage.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useMemo, useState } from 'react';
++import { useEffect, useMemo } from 'react';
+ import { useApi } from '../../api/client';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { ErrorMessage } from '../../components/ErrorMessage';
+@@ -9,18 +9,19 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { pluralize } from '../../utils/strings';
+ import { ProductCard } from './ProductCard';
+ import { ProductFilters } from './ProductFilters';
+-import { defaultQuery, filterProducts, sortProducts, type ProductQuery } from './productQuery';
++import { filterProducts, sortProducts } from './productQuery';
++import { useProductQuery } from './useProductQuery';
+ import './products.css';
+ 
+ export function ProductListPage() {
+   const api = useApi();
+   const [state] = useAsync(() => Promise.all([api.listProducts(), api.listCategories()]), [api]);
+-  const [query, setQuery] = useState<ProductQuery>(defaultQuery);
+-  const search = useDebouncedValue(query.search, 200);
+   const { track } = useAnalytics();
+   useDocumentTitle('Products');
+ 
+   const [products, categories] = state.status === 'success' ? state.data : [[], []];
++  const [query, setQuery] = useProductQuery(categories);
++  const search = useDebouncedValue(query.search, 200);
+ 
+   const visible = useMemo(
+     () => sortProducts(filterProducts(products, { search, category: query.category }, categories), query.sort),
+diff --git a/src/features/products/useProductQuery.ts b/src/features/products/useProductQuery.ts
+new file mode 100644
+index 0000000..58b27c2
+--- /dev/null
++++ b/src/features/products/useProductQuery.ts
+@@ -0,0 +1,33 @@
++import { useCallback } from 'react';
++import { useSearchParams } from 'react-router';
++import type { Category } from '../../api/types';
++import { SORT_OPTIONS, type ProductQuery } from './productQuery';
++
++const LAST_LIST = 'shop-web:last-list';
++
++/** Where "Back to products" leads: the list this window last showed. */
++export function lastListAddress(): string {
++  return `/products${window.sessionStorage.getItem(LAST_LIST) ?? ''}`;
++}
++
++/** The product list's state, kept in the address and nowhere else. */
++export function useProductQuery(categories: Category[]) {
++  const [params, setParams] = useSearchParams();
++  const wanted = params.get('category');
++  const query: ProductQuery = {
++    search: params.get('search') ?? '',
++    category: categories.find((c) => c.id === wanted)?.id ?? 'all',
++    sort: SORT_OPTIONS.find((o) => o.value === params.get('sort'))?.value ?? 'featured',
++  };
++  window.sessionStorage.setItem(LAST_LIST, params.size > 0 ? `?${params}` : '');
++
++  const setQuery = useCallback(
++    (next: ProductQuery) => {
++      const entries = Object.entries(next).filter(([, value]) => value !== '' && value !== 'all' && value !== 'featured');
++      // At once, not in a transition: the search box shows what the address says.
++      setParams(new URLSearchParams(entries), { replace: true, flushSync: true });
++    },
++    [setParams],
++  );
++  return [query, setQuery] as const;
++}

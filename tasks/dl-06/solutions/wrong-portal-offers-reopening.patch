@@ -1,0 +1,819 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 2bdd910..df93990 100644
+--- a/README.md
++++ b/README.md
+@@ -74,6 +74,7 @@ All bodies are JSON. Errors look like this:
+ | `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+ | `POST /api/tickets/:id/comments` | `{ "body": "..." }` as the `X-User-Id` user → 201 |
++| `POST /api/tickets/:id/merge` | `into`: close it as a duplicate and move its comments and time to that ticket → the ticket that is kept |
+ | `GET /api/tickets/:id/activity` | the ticket's history, oldest first |
+ | `GET /api/tickets/:id/time` | `{ "entries": [...], "totalMinutes": 95 }` |
+ | `POST /api/tickets/:id/time` | `{ "duration": "1h 30m", "date": "2026-03-09", "note": "..." }` as the `X-User-Id` user → 201; `date` defaults to today |
+diff --git a/server/src/activity/recorder.ts b/server/src/activity/recorder.ts
+index 343d2b1..eea06be 100644
+--- a/server/src/activity/recorder.ts
++++ b/server/src/activity/recorder.ts
+@@ -38,6 +38,13 @@ export function recordActivity(bus: EventBus, repos: Pick<Repositories, 'activit
+           repos.activity.insert({ ticketId: event.after.id, actorId: event.actorId, ...change, at: event.after.updatedAt });
+         }
+         return;
++      case 'ticket.merged': {
++        const { ticket, into, actorId } = event;
++        const at = ticket.updatedAt;
++        repos.activity.insert({ ticketId: ticket.id, actorId, kind: 'merged_into', from: null, to: String(into.id), at });
++        repos.activity.insert({ ticketId: into.id, actorId, kind: 'merged_from', from: String(ticket.id), to: null, at });
++        return;
++      }
+       case 'comment.added':
+         repos.activity.insert({
+           ticketId: event.ticket.id,
+diff --git a/server/src/events.ts b/server/src/events.ts
+index 8855369..8ac5d50 100644
+--- a/server/src/events.ts
++++ b/server/src/events.ts
+@@ -4,6 +4,7 @@ import type { Comment, Ticket, TimeEntry } from '../../shared/types.ts';
+ export type DeskEvent =
+   | { type: 'ticket.created'; ticket: Ticket; actorId: string | null }
+   | { type: 'ticket.updated'; before: Ticket; after: Ticket; actorId: string | null }
++  | { type: 'ticket.merged'; ticket: Ticket; into: Ticket; actorId: string | null }
+   | { type: 'comment.added'; ticket: Ticket; comment: Comment }
+   | { type: 'time.logged'; ticket: Ticket; entry: TimeEntry };
+ 
+diff --git a/server/src/notifications/notifier.ts b/server/src/notifications/notifier.ts
+index 0877a2b..bbb8731 100644
+--- a/server/src/notifications/notifier.ts
++++ b/server/src/notifications/notifier.ts
+@@ -12,7 +12,7 @@ export function notifyRequesters(bus: EventBus, repos: Pick<Repositories, 'outbo
+     return repos.users.findById(comment.authorId)?.name ?? 'The IT desk';
+   }
+ 
+-  function queue(ticket: Ticket, kind: 'reply' | 'resolved', body: string): void {
++  function queue(ticket: Ticket, kind: 'reply' | 'resolved' | 'merged', body: string): void {
+     repos.outbox.insert({
+       ticketId: ticket.id,
+       to: ticket.requester,
+@@ -27,6 +27,11 @@ export function notifyRequesters(bus: EventBus, repos: Pick<Repositories, 'outbo
+       queue(event.ticket, 'reply', `${authorName(event.comment)} wrote:\n\n${event.comment.body}`);
+       return;
+     }
++    if (event.type === 'ticket.merged') {
++      const { ticket, into } = event;
++      queue(ticket, 'merged', `We already have a ticket for this and go on with that one: #${into.id}. Your ticket #${ticket.id} is closed.`);
++      return;
++    }
+     if (event.type === 'ticket.updated' && event.after.status === 'resolved' && event.before.status !== 'resolved') {
+       const comments = repos.comments.listByTicket(event.after.id);
+       const latest = comments[comments.length - 1];
+diff --git a/server/src/notifications/subjects.ts b/server/src/notifications/subjects.ts
+index 6be596d..7c8dd23 100644
+--- a/server/src/notifications/subjects.ts
++++ b/server/src/notifications/subjects.ts
+@@ -1,6 +1,6 @@
+ import type { Ticket } from '../../../shared/types.ts';
+ 
+-const PREFIX = { reply: 'Re', resolved: 'Resolved' } as const;
++const PREFIX = { reply: 'Re', resolved: 'Resolved', merged: 'Merged' } as const;
+ 
+ /** "Re: [#12] Printer jams". Requesters' mail rules match on the bracketed number. */
+ export function subjectFor(kind: keyof typeof PREFIX, ticket: Pick<Ticket, 'id' | 'title'>): string {
+diff --git a/server/src/portal/portalService.ts b/server/src/portal/portalService.ts
+index df6abb9..05ded23 100644
+--- a/server/src/portal/portalService.ts
++++ b/server/src/portal/portalService.ts
+@@ -4,6 +4,7 @@ import type { Clock } from '../clock.ts';
+ import { NotFoundError, TransitionError } from '../errors.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
++import { refuseMerged } from '../services/mergeService.ts';
+ 
+ // The portal was built for the old desk and keeps its own idea of what a requester may reopen.
+ const REOPENABLE: Status[] = ['resolved', 'closed'];
+@@ -54,6 +55,7 @@ export function createPortalService(repos: Repositories, clock: Clock, bus: Even
+ 
+     reopen(ticketId, email) {
+       const ticket = ticketOf(ticketId, email);
++      refuseMerged(ticket);
+       if (!REOPENABLE.includes(ticket.status)) {
+         throw new TransitionError('Only resolved or closed tickets can be reopened.');
+       }
+diff --git a/server/src/repositories/memory/commentRepository.ts b/server/src/repositories/memory/commentRepository.ts
+index ef3afda..d3cfd5e 100644
+--- a/server/src/repositories/memory/commentRepository.ts
++++ b/server/src/repositories/memory/commentRepository.ts
+@@ -23,5 +23,9 @@ export function createCommentRepository(db: MemoryDb): CommentRepository {
+       for (const comment of db.comments.values()) if (comment.ticketId === ticketId) count += 1;
+       return count;
+     },
++
++    moveAll(fromTicketId, toTicketId) {
++      for (const comment of db.comments.values()) if (comment.ticketId === fromTicketId) comment.ticketId = toTicketId;
++    },
+   };
+ }
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index f9d4d01..4afde3c 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -15,6 +15,7 @@ const COMPARATORS: Record<SortKey, Comparator> = {
+ };
+ 
+ function matches(ticket: Ticket, filter: TicketFilter): boolean {
++  if (ticket.mergedInto !== null) return false;
+   if (filter.status && ticket.status !== filter.status) return false;
+   if (filter.priority && ticket.priority !== filter.priority) return false;
+   if (filter.assignee) {
+diff --git a/server/src/repositories/memory/timeEntryRepository.ts b/server/src/repositories/memory/timeEntryRepository.ts
+index 1bae3e3..d0df3a9 100644
+--- a/server/src/repositories/memory/timeEntryRepository.ts
++++ b/server/src/repositories/memory/timeEntryRepository.ts
+@@ -26,5 +26,9 @@ export function createTimeEntryRepository(db: MemoryDb): TimeEntryRepository {
+     remove(id) {
+       db.timeEntries.delete(id);
+     },
++
++    moveAll(fromTicketId, toTicketId) {
++      for (const entry of db.timeEntries.values()) if (entry.ticketId === fromTicketId) entry.ticketId = toTicketId;
++    },
+   };
+ }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 8e4aa00..011d886 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -16,6 +16,7 @@ export interface TicketRepository {
+   insert(ticket: Omit<Ticket, 'id'>): Ticket;
+   update(ticket: Ticket): Ticket;
+   findById(id: number): Ticket | undefined;
++  /** Tickets that were merged into another one are left out. */
+   search(filter: TicketFilter, sort: SortKey): TicketSummary[];
+   labelsInUse(): string[];
+ }
+@@ -24,6 +25,8 @@ export interface CommentRepository {
+   insert(comment: Omit<Comment, 'id'>): Comment;
+   listByTicket(ticketId: number): Comment[];
+   countByTicket(ticketId: number): number;
++  /** Hands a ticket's comments to another one; nothing else about them changes. */
++  moveAll(fromTicketId: number, toTicketId: number): void;
+ }
+ 
+ export interface UserRepository {
+@@ -50,6 +53,8 @@ export interface TimeEntryRepository {
+   findById(id: number): TimeEntry | undefined;
+   listByTicket(ticketId: number): TimeEntry[];
+   remove(id: number): void;
++  /** Hands a ticket's entries to another one; nothing else about them changes. */
++  moveAll(fromTicketId: number, toTicketId: number): void;
+ }
+ 
+ export interface OutboxRepository {
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..50d6a14 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -25,6 +25,11 @@ export function registerTicketRoutes(router: Router, services: Services, repos:
+     return { body: services.tickets.update(id, await body(), userId) };
+   });
+ 
++  router.post('/api/tickets/:id/merge', async ({ params, body, userId }) => {
++    const id = ticketIdParam(params.id);
++    return { body: services.merging.merge(id, await body(), userId) };
++  });
++
+   router.get('/api/tickets/:id/activity', ({ params }) => {
+     const ticket = services.tickets.get(ticketIdParam(params.id));
+     return { body: repos.activity.listByTicket(ticket.id) };
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 6bb5c96..a3e3579 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -106,6 +106,7 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       updatedAt: resolvedAt ?? createdAt,
+       slaDueAt,
+       resolvedAt,
++      mergedInto: null,
+     });
+     repos.activity.insert({ ticketId: ticket.id, actorId: null, kind: 'created', from: null, to: null, at: createdAt });
+   }
+diff --git a/server/src/services/commentService.ts b/server/src/services/commentService.ts
+index 7c114ca..c716c9b 100644
+--- a/server/src/services/commentService.ts
++++ b/server/src/services/commentService.ts
+@@ -4,6 +4,7 @@ import type { Clock } from '../clock.ts';
+ import { NotFoundError, UnauthenticatedError, ValidationError } from '../errors.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
++import { refuseMerged } from './mergeService.ts';
+ 
+ export interface CommentService {
+   list(ticketId: number): Comment[];
+@@ -26,6 +27,7 @@ export function createCommentService(repos: Repositories, clock: Clock, bus: Eve
+     add(ticketId, raw, userId) {
+       if (!userId || !repos.users.findById(userId)) throw new UnauthenticatedError();
+       const ticket = requireTicket(ticketId);
++      refuseMerged(ticket);
+       const result = validateCommentInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+       const comment = repos.comments.insert({
+diff --git a/server/src/services/index.ts b/server/src/services/index.ts
+index 64a51a3..ec2578c 100644
+--- a/server/src/services/index.ts
++++ b/server/src/services/index.ts
+@@ -3,6 +3,7 @@ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import { createCommentService, type CommentService } from './commentService.ts';
+ import { createDepartmentService, type DepartmentService } from './departmentService.ts';
++import { createMergeService, type MergeService } from './mergeService.ts';
+ import { createSummaryService, type SummaryService } from './summaryService.ts';
+ import { createTicketService, type TicketService } from './ticketService.ts';
+ import { createTimeService, type TimeService } from './timeService.ts';
+@@ -10,6 +11,7 @@ import { createUserService, type UserService } from './userService.ts';
+ 
+ export interface Services {
+   tickets: TicketService;
++  merging: MergeService;
+   comments: CommentService;
+   time: TimeService;
+   users: UserService;
+@@ -20,6 +22,7 @@ export interface Services {
+ export function createServices(repos: Repositories, clock: Clock, bus: EventBus): Services {
+   return {
+     tickets: createTicketService(repos, clock, bus),
++    merging: createMergeService(repos, clock, bus),
+     comments: createCommentService(repos, clock, bus),
+     time: createTimeService(repos, clock, bus),
+     users: createUserService(repos),
+diff --git a/server/src/services/mergeService.ts b/server/src/services/mergeService.ts
+new file mode 100644
+index 0000000..4aa81b9
+--- /dev/null
++++ b/server/src/services/mergeService.ts
+@@ -0,0 +1,48 @@
++import { isDone } from '../../../shared/status.ts';
++import type { Ticket } from '../../../shared/types.ts';
++import { MESSAGES, validateMergeInput } from '../../../shared/validation.ts';
++import type { Clock } from '../clock.ts';
++import { NotFoundError, TransitionError, ValidationError } from '../errors.ts';
++import type { EventBus } from '../events.ts';
++import type { Repositories } from '../repositories/types.ts';
++
++export interface MergeService {
++  /** Closes a duplicate and moves what was written and logged on it to the ticket that is kept. */
++  merge(id: number, raw: unknown, actorId?: string | null): Ticket;
++}
++
++/** Everything that changes a ticket or adds to it asks this first. */
++export function refuseMerged(ticket: Ticket): void {
++  if (ticket.mergedInto === null) return;
++  throw new TransitionError(`Ticket #${ticket.id} was merged into #${ticket.mergedInto} and can no longer be changed.`);
++}
++
++export function createMergeService(repos: Repositories, clock: Clock, bus: EventBus): MergeService {
++  return {
++    merge(id, raw, actorId = null) {
++      const duplicate = repos.tickets.findById(id);
++      if (!duplicate) throw new NotFoundError(`Ticket ${id} was not found.`);
++      refuseMerged(duplicate);
++      const result = validateMergeInput(raw);
++      if (!result.ok) throw new ValidationError(result.errors);
++      const { into } = result.value;
++      if (into === id) throw new ValidationError({ into: MESSAGES.mergeSelf });
++      const kept = repos.tickets.findById(into);
++      if (!kept) throw new ValidationError({ into: MESSAGES.mergeUnknown });
++      if (kept.mergedInto !== null) throw new ValidationError({ into: MESSAGES.mergeMerged });
++
++      repos.comments.moveAll(id, into);
++      repos.time.moveAll(id, into);
++      const now = clock.now().toISOString();
++      const merged = repos.tickets.update({
++        ...duplicate,
++        status: 'closed',
++        resolvedAt: isDone(duplicate.status) ? duplicate.resolvedAt : now,
++        mergedInto: into,
++        updatedAt: now,
++      });
++      bus.publish({ type: 'ticket.merged', ticket: merged, into: kept, actorId: actorId && repos.users.findById(actorId) ? actorId : null });
++      return kept;
++    },
++  };
++}
+diff --git a/server/src/services/summaryService.ts b/server/src/services/summaryService.ts
+index 0fb91bb..cea7d6e 100644
+--- a/server/src/services/summaryService.ts
++++ b/server/src/services/summaryService.ts
+@@ -17,7 +17,7 @@ export function createSummaryService(repos: Repositories, clock: Clock, bus: Eve
+ 
+   // Any change to a ticket can move a count, so drop the cached numbers.
+   bus.subscribe((event) => {
+-    if (event.type === 'ticket.created' || event.type === 'ticket.updated') cached = null;
++    if (event.type === 'ticket.created' || event.type === 'ticket.updated' || event.type === 'ticket.merged') cached = null;
+   });
+ 
+   function compute(): Summary {
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index d56d113..ccffe03 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -9,6 +9,7 @@ import type { EventBus } from '../events.ts';
+ import { paginate } from '../http/paginate.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import { normalizeLabels } from './labels.ts';
++import { refuseMerged } from './mergeService.ts';
+ 
+ export interface TicketService {
+   list(query: ParsedTicketQuery): Page<TicketSummary>;
+@@ -82,6 +83,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         updatedAt: now,
+         slaDueAt: computeSlaDueAt(now, input.priority),
+         resolvedAt: null,
++        mergedInto: null,
+       });
+       bus.publish({ type: 'ticket.created', ticket, actorId: actor(actorId) });
+       return ticket;
+@@ -92,6 +94,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       if (!result.ok) throw new ValidationError(result.errors);
+       const patch = result.value;
+       const ticket = requireTicket(id);
++      refuseMerged(ticket);
+       checkAssignee(patch.assigneeId);
+       checkDepartment(patch.departmentId, ticket.departmentId);
+ 
+diff --git a/server/src/services/timeService.ts b/server/src/services/timeService.ts
+index aa518ea..9126209 100644
+--- a/server/src/services/timeService.ts
++++ b/server/src/services/timeService.ts
+@@ -4,6 +4,7 @@ import type { Clock } from '../clock.ts';
+ import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from '../errors.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
++import { refuseMerged } from './mergeService.ts';
+ 
+ export interface TimeService {
+   list(ticketId: number): TicketTime;
+@@ -37,6 +38,7 @@ export function createTimeService(repos: Repositories, clock: Clock, bus: EventB
+     log(ticketId, raw, userId) {
+       const author = requireUser(userId);
+       const ticket = requireTicket(ticketId);
++      refuseMerged(ticket);
+       const result = validateTimeEntryInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+       const entry = repos.time.insert({
+diff --git a/server/test/merge.api.test.ts b/server/test/merge.api.test.ts
+new file mode 100644
+index 0000000..eeea99e
+--- /dev/null
++++ b/server/test/merge.api.test.ts
+@@ -0,0 +1,81 @@
++import assert from 'node:assert/strict';
++import { afterEach, beforeEach, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++const HOUR = 3_600_000;
++
++describe('merging tickets', () => {
++  let api: TestApi;
++
++  beforeEach(async () => {
++    api = await startApi();
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'VPN is down' });
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'No VPN', requester: 'lee@acme.example' });
++  });
++
++  afterEach(async () => {
++    await api.close();
++  });
++
++  const fields = (res: { body: any }) => Object.keys(res.body.error.fields ?? {});
++
++  it('moves the comments and the time and keeps them as they were', async () => {
++    await api.request('POST', '/api/tickets/2/comments', { body: 'first' }, { 'X-User-Id': 'u2' });
++    api.clock.advance(HOUR);
++    await api.request('POST', '/api/tickets/1/comments', { body: 'second' });
++    api.clock.advance(HOUR);
++    await api.request('POST', '/api/tickets/2/comments', { body: 'third' });
++    await api.request('POST', '/api/tickets/2/time', { duration: '20m', date: '2026-03-09' }, { 'X-User-Id': 'u2' });
++    const before = (await api.request('GET', '/api/tickets/1')).body;
++
++    const res = await api.request('POST', '/api/tickets/2/merge', { into: 1 });
++    assert.equal(res.status, 200);
++    assert.deepEqual(res.body, before);
++    const comments = (await api.request('GET', '/api/tickets/1/comments')).body;
++    assert.deepEqual(
++      comments.map((c: { body: string; authorId: string }) => [c.body, c.authorId]),
++      [['first', 'u2'], ['second', 'u1'], ['third', 'u1']],
++    );
++    const { entries } = (await api.request('GET', '/api/tickets/1/time')).body;
++    assert.deepEqual([entries[0].userId, entries[0].minutes, entries[0].date], ['u2', 20, '2026-03-09']);
++    assert.deepEqual((await api.request('GET', '/api/tickets/2/comments')).body, []);
++  });
++
++  it('leaves nothing to do on the duplicate, and nowhere to see it but at its address', async () => {
++    assert.equal((await api.request('GET', '/api/summary')).body.open, 2);
++    await api.request('POST', '/api/tickets/2/merge', { into: 1 });
++    const { body } = await api.request('GET', '/api/tickets/2');
++    assert.deepEqual([body.status, body.mergedInto], ['closed', 1]);
++    assert.equal((await api.request('GET', '/api/tickets')).body.total, 1);
++    assert.equal((await api.request('GET', '/api/summary')).body.open, 1);
++    for (const [method, path, sent] of [
++      ['PATCH', '/api/tickets/2', { status: 'open' }],
++      ['POST', '/api/tickets/2/comments', { body: 'Hello?' }],
++      ['POST', '/api/tickets/2/time', { duration: '5m' }],
++      ['POST', '/api/tickets/2/merge', { into: 1 }],
++      ['POST', '/api/portal/tickets/2/reopen', undefined],
++    ] as const) {
++      const res = await api.request(method, path, sent, { 'X-User-Id': 'u1', 'X-Requester-Email': 'lee@acme.example' });
++      assert.deepEqual([path, res.status, res.body.error.code], [path, 409, 'invalid_transition']);
++    }
++  });
++
++  it('writes one email and both histories', async () => {
++    await api.request('POST', '/api/tickets/2/comments', { body: 'first' });
++    await api.request('POST', '/api/tickets/2/merge', { into: 1 });
++    const outbox = (await api.request('GET', '/api/outbox')).body;
++    assert.equal(outbox.length, 2);
++    const [mail] = outbox;
++    assert.deepEqual([mail.to, mail.subject], ['lee@acme.example', 'Merged: [#2] No VPN']);
++    assert.match(mail.body, /#1\b/);
++    const last = async (id: number) => (await api.request('GET', `/api/tickets/${id}/activity`)).body.at(-1);
++    assert.deepEqual([(await last(2)).kind, (await last(2)).to], ['merged_into', '1']);
++    assert.deepEqual([(await last(1)).kind, (await last(1)).from], ['merged_from', '2']);
++  });
++
++  it('refuses a ticket that cannot be the one that is kept', async () => {
++    for (const into of [2, 99, 'x', undefined]) assert.deepEqual(fields(await api.request('POST', '/api/tickets/2/merge', { into })), ['into']);
++    await api.request('POST', '/api/tickets/2/merge', { into: 1 });
++    assert.deepEqual(fields(await api.request('POST', '/api/tickets/1/merge', { into: 2 })), ['into']);
++  });
++});
+diff --git a/shared/types.ts b/shared/types.ts
+index 670fbf4..093a7e6 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -62,6 +62,8 @@ export interface Ticket {
+   slaDueAt: string;
+   /** When the ticket was last resolved or closed; null while it is open. */
+   resolvedAt: string | null;
++  /** The ticket this one was a duplicate of. Nothing can be done with a merged ticket any more. */
++  mergedInto: number | null;
+ }
+ 
+ /** What list endpoints return for a ticket: everything but the description. */
+@@ -101,7 +103,7 @@ export interface CommentInput {
+   body: string;
+ }
+ 
+-export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'department', 'title', 'labels', 'comment', 'time'] as const;
++export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'department', 'title', 'labels', 'comment', 'time', 'merged_into', 'merged_from'] as const;
+ export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+ 
+ /** One line of a ticket's history. `from` and `to` hold the raw values (a status, a user id, minutes). */
+diff --git a/shared/validation.ts b/shared/validation.ts
+index bea0c08..d3e3b96 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -35,6 +35,10 @@ export const MESSAGES = {
+   departmentUnknown: 'Unknown department.',
+   departmentInactive: 'This department is no longer active and cannot be given tickets.',
+   labels: 'Labels must be a list of strings.',
++  mergeInto: 'Enter the number of the ticket to keep, for example 12.',
++  mergeSelf: 'A ticket cannot be merged into itself.',
++  mergeUnknown: 'There is no ticket with this number.',
++  mergeMerged: 'That ticket was merged into another one itself.',
+   labelsCount: `A ticket can have at most ${LIMITS.labelsMax} labels.`,
+   commentRequired: 'Comment cannot be empty.',
+   commentLength: `Comment must be at most ${LIMITS.commentMax} characters.`,
+@@ -252,3 +256,10 @@ export function validateDepartmentPatch(raw: unknown): ValidationResult<Departme
+   if (raw.active !== undefined) patch.active = raw.active as boolean;
+   return { ok: true, value: patch };
+ }
++
++export function validateMergeInput(raw: unknown): ValidationResult<{ into: number }> {
++  if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
++  const { into } = raw;
++  if (!Number.isInteger(into) || (into as number) < 1) return { ok: false, errors: { into: MESSAGES.mergeInto } };
++  return { ok: true, value: { into: into as number } };
++}
+diff --git a/tests/integration/merge.test.tsx b/tests/integration/merge.test.tsx
+new file mode 100644
+index 0000000..8be037c
+--- /dev/null
++++ b/tests/integration/merge.test.tsx
+@@ -0,0 +1,45 @@
++import { screen } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { apiRequest, createTicket, renderApp, startServer, type TestServer } from '../support/harness.tsx';
++
++describe('merging a duplicate', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer({ seed: false });
++    await createTicket(server, { title: 'VPN is down' });
++    await createTicket(server, { title: 'No VPN' });
++    await apiRequest(server, 'POST', '/api/tickets/2/comments', { body: 'Since nine this morning.' });
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  it('goes on with the ticket that is kept', async () => {
++    const { user } = renderApp(server, { path: '/tickets/2' });
++    await user.type(await screen.findByLabelText('Merge into ticket'), '#1');
++    await user.click(screen.getByRole('button', { name: 'Merge' }));
++    await screen.findByRole('heading', { level: 1, name: 'VPN is down' });
++    expect(await screen.findByText('Since nine this morning.')).toBeInTheDocument();
++    expect(await screen.findByText(/merged #2 into this ticket/)).toBeInTheDocument();
++  });
++
++  it('says why at the field when it cannot be done', async () => {
++    const { user } = renderApp(server, { path: '/tickets/2' });
++    await user.type(await screen.findByLabelText('Merge into ticket'), '2');
++    await user.click(screen.getByRole('button', { name: 'Merge' }));
++    await expect.poll(() => screen.getByLabelText('Merge into ticket').getAttribute('aria-invalid')).toBe('true');
++    expect(screen.getByLabelText('Merge into ticket')).toHaveAccessibleDescription(/A ticket cannot be merged into itself/);
++  });
++
++  it('leaves a page that only points to the kept ticket', async () => {
++    await apiRequest(server, 'POST', '/api/tickets/2/merge', { into: 1 });
++    renderApp(server, { path: '/tickets/2' });
++    await screen.findByRole('heading', { level: 1, name: 'No VPN' });
++    expect(screen.getByRole('link', { name: '#1' })).toHaveAttribute('href', '/tickets/1');
++    expect(await screen.findByText('No time logged yet.')).toBeInTheDocument();
++    for (const name of ['Reopen', 'Merge', 'Post comment', 'Log time']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
++    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument();
++  });
++});
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index aaabc56..dfa5d9a 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -52,6 +52,8 @@ export interface ApiClient {
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
++  /** Answers with the ticket that is kept. */
++  mergeTicket(id: number, into: number): Promise<Ticket>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+   listActivity(ticketId: number): Promise<ActivityEvent[]>;
+@@ -127,6 +129,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
++    mergeTicket: (id, into) => request('POST', `/api/tickets/${id}/merge`, { into }),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+     listActivity: (ticketId) => request('GET', `/api/tickets/${ticketId}/activity`),
+diff --git a/web/src/components/MergeForm.tsx b/web/src/components/MergeForm.tsx
+new file mode 100644
+index 0000000..8512af1
+--- /dev/null
++++ b/web/src/components/MergeForm.tsx
+@@ -0,0 +1,48 @@
++import { useState, type FormEvent } from 'react';
++import type { Ticket } from '../../../shared/types.ts';
++import { validateMergeInput } from '../../../shared/validation.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError } from '../api/client.ts';
++import { ErrorMessage } from './ErrorMessage.tsx';
++import { FormField } from './FormField.tsx';
++
++/** "12" or "#12", the way ticket numbers are written in emails. */
++function ticketNumber(text: string): number {
++  return /^#?\d+$/.test(text.trim()) ? Number(text.trim().replace('#', '')) : Number.NaN;
++}
++
++export function MergeForm({ ticketId, onMerged }: { ticketId: number; onMerged(kept: Ticket): void }) {
++  const api = useApi();
++  const [into, setInto] = useState('');
++  const [fieldError, setFieldError] = useState<string>();
++  const [failure, setFailure] = useState<unknown>();
++  const [merging, setMerging] = useState(false);
++
++  async function onSubmit(event: FormEvent) {
++    event.preventDefault();
++    setFailure(undefined);
++    const result = validateMergeInput({ into: ticketNumber(into) });
++    setFieldError(result.ok ? undefined : result.errors.into);
++    if (!result.ok) return;
++    setMerging(true);
++    try {
++      onMerged(await api.mergeTicket(ticketId, result.value.into));
++    } catch (error) {
++      if (error instanceof ApiError && error.fields.into) setFieldError(error.fields.into);
++      else setFailure(error);
++      setMerging(false);
++    }
++  }
++
++  return (
++    <form className="merge-form" aria-label="Merge this ticket" onSubmit={onSubmit} noValidate>
++      <FormField label="Merge into ticket" hint="The number of the ticket to keep, for example 12" error={fieldError}>
++        {(control) => <input {...control} value={into} onChange={(event) => setInto(event.target.value)} />}
++      </FormField>
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <button type="submit" disabled={merging}>
++        Merge
++      </button>
++    </form>
++  );
++}
+diff --git a/web/src/components/TimeLog.tsx b/web/src/components/TimeLog.tsx
+index daca82e..b81f550 100644
+--- a/web/src/components/TimeLog.tsx
++++ b/web/src/components/TimeLog.tsx
+@@ -30,10 +30,12 @@ function EntryItem({ entry, mine, onRemove }: { entry: TimeEntry; mine: boolean;
+ interface TimeLogProps {
+   ticketId: number;
+   time: TicketTime;
++  /** For a ticket nothing can be added to any more. */
++  readOnly?: boolean;
+   onChange(): void;
+ }
+ 
+-export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
++export function TimeLog({ ticketId, time, readOnly = false, onChange }: TimeLogProps) {
+   const api = useApi();
+   const [duration, setDuration] = useState('');
+   const [date, setDate] = useState(todayIso);
+@@ -84,7 +86,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+         <>
+           <ul className="time-entries" aria-label="Time entries">
+             {time.entries.map((entry) => (
+-              <EntryItem key={entry.id} entry={entry} mine={entry.userId === api.userId} onRemove={() => remove(entry)} />
++              <EntryItem key={entry.id} entry={entry} mine={!readOnly && entry.userId === api.userId} onRemove={() => remove(entry)} />
+             ))}
+           </ul>
+           <p className="time-total">
+@@ -94,20 +96,22 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+       )}
+       {failure !== undefined && <ErrorMessage error={failure} />}
+ 
+-      <form className="time-form" aria-label="Log time" onSubmit={onSubmit} noValidate>
+-        <FormField label="Time spent" hint="For example 1h 30m or 45m" error={errors.duration}>
+-          {(control) => <input {...control} value={duration} onChange={(event) => setDuration(event.target.value)} />}
+-        </FormField>
+-        <FormField label="Date" error={errors.date}>
+-          {(control) => <input {...control} type="date" value={date} onChange={(event) => setDate(event.target.value)} />}
+-        </FormField>
+-        <FormField label="Note" error={errors.note}>
+-          {(control) => <input {...control} value={note} onChange={(event) => setNote(event.target.value)} />}
+-        </FormField>
+-        <button type="submit" disabled={saving}>
+-          Log time
+-        </button>
+-      </form>
++      {!readOnly && (
++        <form className="time-form" aria-label="Log time" onSubmit={onSubmit} noValidate>
++          <FormField label="Time spent" hint="For example 1h 30m or 45m" error={errors.duration}>
++            {(control) => <input {...control} value={duration} onChange={(event) => setDuration(event.target.value)} />}
++          </FormField>
++          <FormField label="Date" error={errors.date}>
++            {(control) => <input {...control} type="date" value={date} onChange={(event) => setDate(event.target.value)} />}
++          </FormField>
++          <FormField label="Note" error={errors.note}>
++            {(control) => <input {...control} value={note} onChange={(event) => setNote(event.target.value)} />}
++          </FormField>
++          <button type="submit" disabled={saving}>
++            Log time
++          </button>
++        </form>
++      )}
+     </>
+   );
+ }
+diff --git a/web/src/lib/activity.ts b/web/src/lib/activity.ts
+index a924c68..b2707fa 100644
+--- a/web/src/lib/activity.ts
++++ b/web/src/lib/activity.ts
+@@ -32,6 +32,10 @@ export function describeActivity(event: ActivityEvent, users: Names, departments
+       return 'commented';
+     case 'time':
+       return `logged ${formatDuration(Number(event.to) * 60_000)}`;
++    case 'merged_into':
++      return `merged the ticket into #${event.to}`;
++    case 'merged_from':
++      return `merged #${event.from} into this ticket`;
+   }
+ }
+ 
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index 8187bd0..2477e6d 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -8,6 +8,7 @@ import { CommentList } from '../components/CommentList.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { LabelList } from '../components/LabelList.tsx';
+ import { Loading } from '../components/Loading.tsx';
++import { MergeForm } from '../components/MergeForm.tsx';
+ import { PriorityBadge } from '../components/PriorityBadge.tsx';
+ import { SlaIndicator } from '../components/SlaIndicator.tsx';
+ import { StatusBadge } from '../components/StatusBadge.tsx';
+@@ -16,7 +17,7 @@ import { useAsync } from '../hooks/useAsync.ts';
+ import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+-import { Link } from '../router.tsx';
++import { Link, useRouter } from '../router.tsx';
+ 
+ const ACTION_LABELS: Record<Status, string> = {
+   open: 'Reopen',
+@@ -45,10 +46,17 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+     <>
+       <div className="page-header">
+         <h1>{ticket.title}</h1>
+-        <Link to={`/tickets/${ticket.id}/edit`} className="button">
+-          Edit
+-        </Link>
++        {ticket.mergedInto === null && (
++          <Link to={`/tickets/${ticket.id}/edit`} className="button">
++            Edit
++          </Link>
++        )}
+       </div>
++      {ticket.mergedInto !== null && (
++        <p className="merged">
++          Merged into <Link to={`/tickets/${ticket.mergedInto}`}>#{ticket.mergedInto}</Link>
++        </p>
++      )}
+ 
+       <dl className="ticket-meta">
+         <dt>Status</dt>
+@@ -77,13 +85,15 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+         <dd>{ticket.labels.length > 0 ? <LabelList labels={ticket.labels} /> : 'None'}</dd>
+       </dl>
+ 
+-      <div className="status-actions" role="group" aria-label="Change status">
+-        {TRANSITIONS[ticket.status].map((status) => (
+-          <button key={status} type="button" onClick={() => move(status)}>
+-            {ACTION_LABELS[status]}
+-          </button>
+-        ))}
+-      </div>
++      {ticket.mergedInto === null && (
++        <div className="status-actions" role="group" aria-label="Change status">
++          {TRANSITIONS[ticket.status].map((status) => (
++            <button key={status} type="button" onClick={() => move(status)}>
++              {ACTION_LABELS[status]}
++            </button>
++          ))}
++        </div>
++      )}
+       {failure !== undefined && <ErrorMessage error={failure} />}
+ 
+       <div className="description">
+@@ -97,6 +107,7 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+ 
+ export function TicketDetailPage({ id, backTo }: { id: number; backTo: string }) {
+   const api = useApi();
++  const { navigate } = useRouter();
+   const loaded = useAsync(() => api.getTicket(id), `ticket-${id}`);
+   const comments = useAsync(() => api.listComments(id), `comments-${id}`);
+   const time = useAsync(() => api.getTime(id), `time-${id}`);
+@@ -121,13 +132,15 @@ export function TicketDetailPage({ id, backTo }: { id: number; backTo: string })
+           <h2 id="comments-heading">Comments</h2>
+           {comments.status === 'error' && <ErrorMessage error={comments.error} />}
+           {comments.data && <CommentList comments={comments.data} />}
+-          <CommentForm
+-            ticketId={id}
+-            onPosted={() => {
+-              comments.reload();
+-              activity.reload();
+-            }}
+-          />
++          {ticket.mergedInto === null && (
++            <CommentForm
++              ticketId={id}
++              onPosted={() => {
++                comments.reload();
++                activity.reload();
++              }}
++            />
++          )}
+         </section>
+       )}
+ 
+@@ -139,6 +152,7 @@ export function TicketDetailPage({ id, backTo }: { id: number; backTo: string })
+             <TimeLog
+               ticketId={id}
+               time={time.data}
++              readOnly={ticket.mergedInto !== null}
+               onChange={() => {
+                 time.reload();
+                 activity.reload();
+@@ -148,6 +162,13 @@ export function TicketDetailPage({ id, backTo }: { id: number; backTo: string })
+         </section>
+       )}
+ 
++      {ticket && ticket.mergedInto === null && (
++        <section aria-labelledby="merge-heading">
++          <h2 id="merge-heading">Duplicate?</h2>
++          <MergeForm ticketId={id} onMerged={(kept) => navigate(`/tickets/${kept.id}`)} />
++        </section>
++      )}
++
+       {ticket && (
+         <section aria-labelledby="history-heading">
+           <h2 id="history-heading">History</h2>

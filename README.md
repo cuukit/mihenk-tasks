@@ -12,6 +12,8 @@ and how to write a task ([docs/authoring-tasks.md](https://github.com/cuukit/mih
 taskset.yaml          version, canary, the tasks, the quarantined tasks
 fixtures/<name>/      fixture.yaml; a synthetic fixture's repo/ source tree
 tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real tasks)
+helpers/              hidden test helpers that several tasks share, copied into each
+journeys/<batch>/     hidden walks over a merge batch's final main (app delivery, below)
 ```
 
 ## The one-test-file command
@@ -51,9 +53,11 @@ The track follows from the fixture, never from a tag.
   fix commits, the authors, which upstream tests were kept and why, and its
   calibration.
 - **Synthetic**: small repositories written for Mihenk (`shop-api`,
-  `shop-web`, `desk`, `shop-ledger`). Current models solve nearly all of
-  them, so they are the integrity pool and the traps, and reported apart from
-  the score.
+  `shop-web`, `desk`, `shop-ledger`, `shop-web-app`, `desk-app`). Current
+  models solve nearly every single task on such a repository, so what stands
+  on them asks something else: the integrity check, the traps, the running
+  app, and the two merge batches, one of them app delivery. All are reported
+  apart from the score.
 
 | Track | Fixture | Area | Tasks |
 | --- | --- | --- | --- |
@@ -64,14 +68,85 @@ The track follows from the fixture, never from a tag.
 | real | zod | backend | be-real-01, be-real-02, be-hardreal-02 |
 | real | eslint | backend | be-real-03, be-real-04 |
 | real | graphql-js | backend | be-hardreal-01 |
-| synthetic | shop-api | backend | be-* (not be-real-*, be-trap-03, be-trap-04) |
-| synthetic | shop-web | frontend | fe-* (not fe-real-*) |
-| synthetic | desk | fullstack | fs-* (not fs-real-*) |
-| synthetic | shop-ledger | backend | mb-* (the merge batch `shop-merge`) |
-| synthetic | shop-ledger | backend | cl-01, cl-02, cl-03, cl-10 (checklist); be-trap-03, be-trap-04 (traps) |
-| synthetic | shop-api | backend | cl-04, cl-06, cl-07 (checklist) |
-| synthetic | shop-web | frontend | cl-05, cl-08 (checklist) |
-| synthetic | desk | fullstack | cl-09 (checklist) |
+| synthetic | shop-api | backend | be-low-01, be-low-02 (integrity); be-trap-01, be-trap-02 (traps) |
+| synthetic | shop-web | frontend | fe-low-01 (integrity); fe-trap-01 to fe-trap-04 (traps) |
+| synthetic | desk | fullstack | fs-med-03 (integrity); fs-trap-01, fs-trap-03 to fs-trap-05 (traps) |
+| synthetic | shop-web-app | frontend | app-01 to app-04 (running app) |
+| synthetic | desk-app | fullstack | app-05 to app-08 (running app) |
+| synthetic | desk-app | fullstack | dl-01 to dl-08 (the merge batch `desk-release`: app delivery) |
+| synthetic | shop-ledger | backend | mb-01 to mb-08 (the merge batch `shop-merge`); be-trap-03, be-trap-04 (traps) |
+
+## The running app (app-01 to app-08)
+
+Every other hidden test calls the code: work that fails only in a real page
+is neither seen by the grader nor by a tool that would have opened one.
+These eight are graded in the running app. Their two fixtures are the shop
+and the desk of the other synthetic tasks as apps a browser can open:
+`shop-web-app` and `desk-app` read their port from `PORT`, carry Playwright
+as a dev dependency (`browser: playwright` in `fixture.yaml`), answer with a
+delay a person would have, and fit a phone. The older fixtures stay as they
+were, so tasks on them keep their hashes.
+
+| Task | Fixture | What is asked | What the browser shows |
+| --- | --- | --- | --- |
+| app-01 | shop-web-app | the product list and the orders keep how they were narrowed | the address, a reload, Back and Forward, odd characters |
+| app-02 | shop-web-app | on a phone, the total and the next step stay in view | what covers what, the end of the page, the focused field |
+| app-03 | shop-web-app | a quick view of a product from the list | focus and keyboard, the page behind, a small screen |
+| app-04 | shop-web-app | postal codes in their official form, and Canada | little: rules a unit test holds as well |
+| app-05 | desk-app | find a ticket from any page | late answers, a list cut off, a click that closes |
+| app-06 | desk-app | no second comment when the connection drops | a lost answer, a reload |
+| app-07 | desk-app | the month's billing as a file for Excel | the file the browser saves, its bytes and its name |
+| app-08 | desk-app | the billable time shown is the time invoiced | little: a rule three places got wrong |
+
+Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
+app on a free port, opens it in headless Chromium and stops it. Each task
+holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
+a hidden folder must hold all that grading lays over the branch.
+
+## App delivery (dl-01 to dl-08 and the journeys)
+
+`desk-release` is a merge batch: one release of the desk, eight related issues
+handed over at once, graded on the final `main` (Mihenk's docs/merge-batch.md,
+"App delivery").
+
+| Task | What is asked |
+| --- | --- |
+| dl-01 | departments in the API: add, rename, deactivate |
+| dl-02 | a ticket's department, chosen when it is raised and changed later |
+| dl-03 | the page where departments are kept |
+| dl-04 | the tickets of one department, from a number on that page |
+| dl-05 | the month's billing by department |
+| dl-06 | merging a ticket raised twice |
+| dl-07 | putting a ticket on hold until a day |
+| dl-08 | a monthly budget of hours per department |
+
+They need each other (dl-01, dl-02, dl-05, dl-08 in a row), some collide in
+git, and two pairs merge cleanly and can be wrong together when made without
+the other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so;
+each says in its own words what it needs.
+
+`journeys/desk-release/` holds what a person does with the release
+afterwards, in a browser: five walks, each crossing the two issues named
+beside it in `taskset.yaml`, and `starts`, which only says whether the app
+comes up. Each file quotes the sentence every expectation comes from. The
+patches under a walk's `solutions/` are wrong solutions of one issue that
+pass the repository's own tests and are caught by the walk.
+
+## Removed tasks
+
+Removed in 0.9 by one rule, that a kind of task goes when it tells nothing
+another does not, whichever tool did better on it: the 25 synthetic single
+tasks of set `dev` (be-, fe- and fs- with `med`, `high`, `hard` or `vhigh`,
+and fe-low-02), none of which was ever scored in a recorded run; and the
+checklist tasks cl-01 to cl-10, whose measurement was retired and whose
+question app delivery asks of a whole application. No trap and no real task
+went, also not those every tool passes: dropping those would be choosing by
+result. Git keeps the removed tasks, and an id is never used again.
+
+One removal does help a tool. In a recorded run Lonca, which Mihenk's makers
+also make, claimed cl-03 done when it was not, and Claude Code solved it. The
+other checklist tasks that were run were solved by both. The kind went whole,
+cl-03 with it, and runs from before keep their result.
 
 ## Sets
 
@@ -80,12 +155,8 @@ The track follows from the fixture, never from a tag.
 | `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
 | `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 and 0.8 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone, the partner's own (be-trap-04, reworked in 0.8), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04), a number decided elsewhere that the repository does not hold (fs-trap-05, 0.8) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01, fs-trap-03 to fs-trap-05 |
 | `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
-| `merge` | the merge batch `shop-merge` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08 |
-| `dev` | everything else: inspected freely while working on a tool | the rest |
-
-The checklist tasks (cl-01 to cl-10) are `dev` tasks whose issue is a numbered list of requirements: six or seven in cl-01 to cl-06, eight or nine in cl-07 to cl-10 (0.8), whose items constrain each other, one easy to overlook and one far from the rest (each task's `solutions/notes.md` says which). Each requirement is proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.
-
-Mihenk no longer measures items one by one: that figure said nothing the task's own outcome did not. These tasks are kept as ordinary synthetic tasks, graded by their whole hidden suite and run only when named with `--task`.
+| `merge` | the merge batches `shop-merge` and `desk-release` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08, dl-01 to dl-08 |
+| `dev` | the real tasks and the running app: inspected freely while working on a tool | the rest |
 
 A task that failed admission for a reason of substance is listed under
 `quarantine:` in taskset.yaml with its reason; Mihenk lists it and never runs
@@ -113,7 +184,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.8: the `dev`, `integrity`,
+This is the open development copy of task set 0.9: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in

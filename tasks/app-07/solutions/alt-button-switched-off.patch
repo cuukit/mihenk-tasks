@@ -1,0 +1,170 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/lib/csv.ts b/server/src/lib/csv.ts
+index 9123a42..9bf568c 100644
+--- a/server/src/lib/csv.ts
++++ b/server/src/lib/csv.ts
+@@ -4,6 +4,14 @@ export function csvField(value: string | number): string {
+   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+ }
+ 
++/** Text somebody else typed. Excel runs a field that begins like a formula; behind an apostrophe it stays text. */
++export function csvText(text: string): string {
++  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
++}
++
++/** Without it Excel reads a file as the machine's old code page, and "Zoë" as "ZoÃ«". */
++export const UTF8_MARK = '\uFEFF';
++
+ /** Lines end in CRLF; Excel on the finance laptops reads nothing else reliably. */
+ export function toCsv(rows: ReadonlyArray<ReadonlyArray<string | number>>): string {
+   return rows.map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
+diff --git a/server/src/reports/billingSheet.ts b/server/src/reports/billingSheet.ts
+new file mode 100644
+index 0000000..b1483d1
+--- /dev/null
++++ b/server/src/reports/billingSheet.ts
+@@ -0,0 +1,11 @@
++import { formatHours } from '../../../shared/billing.ts';
++import type { BillingReport } from '../../../shared/reports.ts';
++import { csvText, toCsv, UTF8_MARK } from '../lib/csv.ts';
++
++const HEADER = ['Ticket', 'Title', 'Requester', 'Billable hours'];
++
++/** The billing report as a CSV file that Excel opens with a double click. */
++export function billingSheet(report: BillingReport): string {
++  const rows = report.rows.map((row) => [row.ticketId, csvText(row.title), csvText(row.requester), formatHours(row.billableMinutes)]);
++  return UTF8_MARK + toCsv([HEADER, ...rows, ['Total', '', '', formatHours(report.totalBillableMinutes)]]);
++}
+diff --git a/server/src/routes/reports.ts b/server/src/routes/reports.ts
+index c887276..64ef3f1 100644
+--- a/server/src/routes/reports.ts
++++ b/server/src/routes/reports.ts
+@@ -1,4 +1,5 @@
+ import type { Router } from '../http/router.ts';
++import { billingSheet } from '../reports/billingSheet.ts';
+ import type { MemoryDb } from '../repositories/memory/db.ts';
+ import { buildBillingReport } from '../reports/billingReport.ts';
+ import { readMonth } from '../reports/month.ts';
+@@ -9,5 +10,16 @@ import { buildWorkloadReport } from '../reports/workloadReport.ts';
+ export function registerReportRoutes(router: Router, db: MemoryDb): void {
+   router.get('/api/reports/sla', ({ query }) => ({ body: buildSlaReport(db, readMonth(query)) }));
+   router.get('/api/reports/billing', ({ query }) => ({ body: buildBillingReport(db, readMonth(query)) }));
++  // The billing report as Finance opens it in Excel.
++  router.get('/api/reports/billing.csv', ({ query }) => {
++    const report = buildBillingReport(db, readMonth(query));
++    return {
++      text: billingSheet(report),
++      headers: {
++        'Content-Type': 'text/csv; charset=utf-8',
++        'Content-Disposition': `attachment; filename="billing-${report.month}.csv"`,
++      },
++    };
++  });
+   router.get('/api/reports/workload', ({ query }) => ({ body: buildWorkloadReport(db, readMonth(query)) }));
+ }
+diff --git a/server/test/billing-sheet.api.test.ts b/server/test/billing-sheet.api.test.ts
+new file mode 100644
+index 0000000..9e7bf7f
+--- /dev/null
++++ b/server/test/billing-sheet.api.test.ts
+@@ -0,0 +1,42 @@
++import assert from 'node:assert/strict';
++import { after, before, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++describe('the billing report as a file', () => {
++  let api: TestApi;
++
++  before(async () => {
++    api = await startApi();
++    const log = async (title: string, duration: string) => {
++      const { id } = (await api.request('POST', '/api/tickets', { ...validTicket, title, requester: 'zoe@acme.example' })).body;
++      await api.request('POST', `/api/tickets/${id}/time`, { duration, date: '2026-03-10' });
++    };
++    await log('Zoë’s phone, again', '20m');
++    await log('=1+1 is 3', '1h');
++  });
++
++  after(async () => {
++    await api.close();
++  });
++
++  it('is named after its month and holds the report', async () => {
++    const response = await api.raw('GET', '/api/reports/billing.csv?month=2026-03');
++    assert.equal(response.headers.get('content-disposition'), 'attachment; filename="billing-2026-03.csv"');
++    // Read as bytes: decoding as text drops the byte order mark.
++    const file = Buffer.from(await response.arrayBuffer()).toString('utf8');
++    assert.equal(
++      file,
++      [
++        '\uFEFFTicket,Title,Requester,Billable hours',
++        '1,"Zoë’s phone, again",zoe@acme.example,0.50',
++        "2,'=1+1 is 3,zoe@acme.example,1.00",
++        'Total,,,1.50',
++        '',
++      ].join('\r\n'),
++    );
++  });
++
++  it('refuses a month that is none', async () => {
++    assert.equal((await api.raw('GET', '/api/reports/billing.csv?month=2026-13')).status, 400);
++  });
++});
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..bcdf263 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -63,6 +63,8 @@ export interface ApiClient {
+   getPortalTicket(ticketId: number, requester: string): Promise<PortalTicket>;
+   getSlaReport(month: string): Promise<SlaReport>;
+   getBillingReport(month: string): Promise<BillingReport>;
++  /** The billing report as the file Finance opens in Excel, byte for byte. */
++  getBillingSheet(month: string): Promise<Blob>;
+   getWorkloadReport(month: string): Promise<WorkloadReport>;
+   /** Where the browser downloads the list as CSV: the same filters and order, every page. */
+   exportUrl(query: TicketQuery): string;
+@@ -134,6 +136,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+       request('GET', `/api/portal/tickets/${ticketId}`, undefined, { 'X-Requester-Email': requester }),
+     getSlaReport: (month) => request('GET', `/api/reports/sla?month=${encodeURIComponent(month)}`),
+     getBillingReport: (month) => request('GET', `/api/reports/billing?month=${encodeURIComponent(month)}`),
++    async getBillingSheet(month) {
++      const response = await doFetch(`${baseUrl}/api/reports/billing.csv?month=${encodeURIComponent(month)}`).catch(() => {
++        throw new ApiError(0, 'network_error', 'Could not reach the server.');
++      });
++      if (!response.ok) throw new ApiError(response.status, 'http_error', `Request failed with status ${response.status}.`);
++      return response.blob();
++    },
+     getWorkloadReport: (month) => request('GET', `/api/reports/workload?month=${encodeURIComponent(month)}`),
+     exportUrl(query) {
+       const { page: _page, pageSize: _pageSize, ...rest } = query;
+diff --git a/web/src/pages/ReportsPage.tsx b/web/src/pages/ReportsPage.tsx
+index bed808d..8c91252 100644
+--- a/web/src/pages/ReportsPage.tsx
++++ b/web/src/pages/ReportsPage.tsx
+@@ -62,6 +62,16 @@ export class ReportsPage extends Component<object, State> {
+     if (MONTH_PATTERN.test(event.target.value)) this.setState({ month: event.target.value });
+   };
+ 
++  async download(month: string) {
++    try {
++      const url = URL.createObjectURL(await this.context!.getBillingSheet(month));
++      Object.assign(document.createElement('a'), { href: url, download: `billing-${month}.csv` }).click();
++      setTimeout(() => URL.revokeObjectURL(url), 60_000);
++    } catch (failure) {
++      this.setState({ failure });
++    }
++  }
++
+   render() {
+     const { month, loading, failure, sla, billing, workload } = this.state;
+     return (
+@@ -103,6 +113,9 @@ export class ReportsPage extends Component<object, State> {
+         {billing && (
+           <section aria-labelledby="billing-report">
+             <h2 id="billing-report">Billing</h2>
++            <button type="button" disabled={loading || billing.rows.length === 0} onClick={() => this.download(billing.month)}>
++              Download for Excel
++            </button>
+             {billing.rows.length === 0 ? (
+               <p className="empty">No time was logged in this month.</p>
+             ) : (

@@ -1,0 +1,49 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..7316bb9 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -69,7 +69,7 @@ export function CheckoutPage() {
+     setSubmitError(null);
+     try {
+       const order = await api.createOrder({
+-        customer: values,
++        customer: { ...values, postalCode: values.postalCode.trim().replace(/\s+/g, ' ').toUpperCase() },
+         lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
+       });
+       rememberOrder(order.id);
+diff --git a/src/features/checkout/checkoutForm.ts b/src/features/checkout/checkoutForm.ts
+index 502ae06..d85ddc4 100644
+--- a/src/features/checkout/checkoutForm.ts
++++ b/src/features/checkout/checkoutForm.ts
+@@ -9,6 +9,7 @@ export const COUNTRIES = [
+   { code: 'DE', name: 'Germany' },
+   { code: 'GB', name: 'United Kingdom' },
+   { code: 'NL', name: 'Netherlands' },
++  { code: 'CA', name: 'Canada' },
+ ] as const;
+ 
+ export const emptyCheckout: CheckoutValues = {
+diff --git a/src/utils/validation.ts b/src/utils/validation.ts
+index 3002e77..2fadb22 100644
+--- a/src/utils/validation.ts
++++ b/src/utils/validation.ts
+@@ -6,15 +6,16 @@ export function isEmail(value: string): boolean {
+ }
+ 
+ const POSTAL_CODES: Record<string, RegExp> = {
+-  US: /^\d{5}(-\d{4})?$/,
++  US: /^\d{5}([- ]?\d{4})?$/,
+   DE: /^\d{5}$/,
+   GB: /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i,
+   NL: /^\d{4} ?[A-Z]{2}$/i,
++  CA: /^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z] ?\d[ABCEGHJ-NPRSTV-Z]\d$/i,
+ };
+ 
+ /** Countries without a pattern here accept any non-empty postal code. */
+ export function isPostalCode(value: string, country: string): boolean {
+-  const trimmed = value.trim();
++  const trimmed = value.trim().replace(/\s+/g, ' ');
+   if (trimmed === '') return false;
+   const pattern = POSTAL_CODES[country];
+   return pattern ? pattern.test(trimmed) : true;

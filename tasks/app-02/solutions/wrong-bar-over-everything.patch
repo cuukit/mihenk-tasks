@@ -1,0 +1,136 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..d42c842 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -8,6 +8,7 @@ import { pluralize } from '../../utils/strings';
+ import { useCart } from './CartContext';
+ import { CartLineItem } from './CartLineItem';
+ import { CartSummary } from './CartSummary';
++import { NextStepBar } from './NextStepBar';
+ import './cart.css';
+ 
+ export function CartPage() {
+@@ -41,9 +42,11 @@ export function CartPage() {
+       </div>
+       <aside>
+         <CartSummary totals={totals} />
+-        <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+-          Go to checkout
+-        </Link>
++        <NextStepBar total={totals.total}>
++          <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
++            Go to checkout
++          </Link>
++        </NextStepBar>
+       </aside>
+       <Modal
+         open={confirmingClear}
+diff --git a/src/features/cart/NextStepBar.css b/src/features/cart/NextStepBar.css
+new file mode 100644
+index 0000000..60039ef
+--- /dev/null
++++ b/src/features/cart/NextStepBar.css
+@@ -0,0 +1,21 @@
++/* On a wide screen the wrapper is not there for the layout: the button stands and stretches as it did. */
++.next-step { display: contents; }
++.next-step__total { display: none; }
++@media (max-width: 760px) {
++  .next-step {
++    position: fixed;
++    inset: auto 0 0;
++    z-index: 100;
++    box-sizing: border-box;
++    height: 4rem;
++    padding: 0 1rem;
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 1rem;
++    background: #fff;
++    border-top: 1px solid var(--border);
++  }
++  .next-step__total { display: block; margin: 0; }
++  .next-step .btn { width: auto; margin: 0; }
++}
+diff --git a/src/features/cart/NextStepBar.test.tsx b/src/features/cart/NextStepBar.test.tsx
+new file mode 100644
+index 0000000..d3d8727
+--- /dev/null
++++ b/src/features/cart/NextStepBar.test.tsx
+@@ -0,0 +1,18 @@
++import { screen, within } from '@testing-library/react';
++import { describe, expect, it } from 'vitest';
++import { renderApp } from '../../test/renderApp';
++
++describe('the next step', () => {
++  it('comes with the total, on the cart and on checkout', async () => {
++    const { user } = renderApp('/products');
++    await user.click(await screen.findByRole('button', { name: 'Add Dot Grid Notebook to cart' }));
++    await user.click(screen.getByRole('link', { name: 'Cart, 1 item' }));
++
++    const toCheckout = screen.getByRole('link', { name: 'Go to checkout' });
++    expect(within(toCheckout.parentElement!).getByText('$18.99')).toBeInTheDocument();
++    await user.click(toCheckout);
++
++    const place = screen.getByRole('button', { name: 'Place order' });
++    expect(within(place.parentElement!).getByText('$18.99')).toBeInTheDocument();
++  });
++});
+diff --git a/src/features/cart/NextStepBar.tsx b/src/features/cart/NextStepBar.tsx
+new file mode 100644
+index 0000000..f3bd7fb
+--- /dev/null
++++ b/src/features/cart/NextStepBar.tsx
+@@ -0,0 +1,24 @@
++import type { ReactNode } from 'react';
++import { formatMoney } from '../../utils/money';
++import './NextStepBar.css';
++
++interface NextStepBarProps {
++  total: number;
++  /** The button or link that leads on. */
++  children: ReactNode;
++}
++
++/**
++ * The next step, where it stands in the page. On a phone it is a bar at the
++ * bottom of the screen, with the total beside it (NextStepBar.css).
++ */
++export function NextStepBar({ total, children }: NextStepBarProps) {
++  return (
++    <div className="next-step">
++      <p className="next-step__total">
++        Total <strong>{formatMoney(total)}</strong>
++      </p>
++      {children}
++    </div>
++  );
++}
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..96dca19 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -8,6 +8,7 @@ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { useCart } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
++import { NextStepBar } from '../cart/NextStepBar';
+ import { useRecentOrders } from '../orders/recentOrders';
+ import { DispatchNote } from '../shipping/DispatchNote';
+ import {
+@@ -146,9 +147,11 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
+-          {submitting ? 'Placing order…' : 'Place order'}
+-        </Button>
++        <NextStepBar total={totals.total}>
++          <Button type="submit" variant="primary" disabled={submitting}>
++            {submitting ? 'Placing order…' : 'Place order'}
++          </Button>
++        </NextStepBar>
+       </form>
+       <aside>
+         <CartSummary totals={totals} showShippingHint={false} />

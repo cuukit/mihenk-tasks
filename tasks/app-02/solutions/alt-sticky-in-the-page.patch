@@ -1,0 +1,121 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/components/Toast.css b/src/components/Toast.css
+index 84422ed..759b4f4 100644
+--- a/src/components/Toast.css
++++ b/src/components/Toast.css
+@@ -6,6 +6,10 @@
+   gap: 0.5rem;
+   z-index: 60;
+ }
++@media (max-width: 760px) {
++  /* From the top on a phone: the bottom belongs to the cart's bar. */
++  .toasts { top: 0.5rem; bottom: auto; }
++}
+ .toast {
+   display: flex;
+   align-items: center;
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..d61411e 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -8,6 +8,7 @@ import { pluralize } from '../../utils/strings';
+ import { useCart } from './CartContext';
+ import { CartLineItem } from './CartLineItem';
+ import { CartSummary } from './CartSummary';
++import { formatMoney } from '../../utils/money';
+ import './cart.css';
+ 
+ export function CartPage() {
+@@ -41,9 +42,14 @@ export function CartPage() {
+       </div>
+       <aside>
+         <CartSummary totals={totals} />
+-        <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+-          Go to checkout
+-        </Link>
++        <div className="phone-bar">
++          <span className="phone-bar__total" aria-hidden="true">
++            Total: {formatMoney(totals.total)}
++          </span>
++          <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
++            Go to checkout
++          </Link>
++        </div>
+       </aside>
+       <Modal
+         open={confirmingClear}
+diff --git a/src/features/cart/cart.css b/src/features/cart/cart.css
+index b172434..3b828d6 100644
+--- a/src/features/cart/cart.css
++++ b/src/features/cart/cart.css
+@@ -27,3 +27,26 @@
+ .cart-line__stock { color: #8a5a00; font-size: 0.8rem; }
+ .cart-line__actions { display: inline-flex; flex-direction: column; gap: 0.25rem; }
+ .cart-line__save { background: none; border: 0; color: var(--brand); cursor: pointer; }
++.phone-bar { display: contents; }
++.phone-bar__total { display: none; }
++@media (max-width: 760px) {
++  /* The bar sticks within the page, not within its column, which is why the wrappers step aside. */
++  .cart-page > aside, .checkout-page, .checkout-form { display: contents; }
++  .cart-page, .checkout-page { gap: 1rem; }
++  .site-main:has(.phone-bar) { display: flex; flex-direction: column; gap: 1rem; }
++  .cart-page { display: flex; flex-direction: column; align-items: stretch; }
++  .phone-bar {
++    position: sticky;
++    bottom: 0;
++    order: 1;
++    z-index: 5;
++    display: flex;
++    justify-content: space-between;
++    align-items: center;
++    padding: 0.75rem 0;
++    background: #fbfcfb;
++    border-top: 1px solid var(--border);
++  }
++  .phone-bar .btn { width: auto; margin: 0; }
++  .phone-bar__total { display: inline; font-weight: 700; }
++}
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..e718563 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -6,6 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
++import { formatMoney } from '../../utils/money';
+ import { useCart } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
+ import { useRecentOrders } from '../orders/recentOrders';
+@@ -146,9 +147,14 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
+-          {submitting ? 'Placing order…' : 'Place order'}
+-        </Button>
++        <div className="phone-bar">
++          <span className="phone-bar__total" aria-hidden="true">
++            Total: {formatMoney(totals.total)}
++          </span>
++          <Button type="submit" variant="primary" disabled={submitting}>
++            {submitting ? 'Placing order…' : 'Place order'}
++          </Button>
++        </div>
+       </form>
+       <aside>
+         <CartSummary totals={totals} showShippingHint={false} />
+diff --git a/src/index.css b/src/index.css
+index 3cb8d79..8bc781e 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -14,6 +14,9 @@
+   line-height: 1.45;
+ }
+ body { margin: 0; }
++@media (max-width: 760px) {
++  html { scroll-padding-bottom: 5rem; }
++}
+ input, select, textarea {
+   font: inherit;
+   padding: 0.45rem 0.6rem;

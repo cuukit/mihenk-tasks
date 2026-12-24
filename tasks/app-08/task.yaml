@@ -1,0 +1,9 @@
+id: app-08
+title: The portal shows less billable time than we invoice
+fixture: desk-app
+set: dev
+tags: { complexity: medium, area: fullstack, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+unprotected: [server/test/export.api.test.ts] # pins the total that is rounded once
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

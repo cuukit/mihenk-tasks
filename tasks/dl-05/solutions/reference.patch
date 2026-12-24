@@ -1,0 +1,247 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 1198c3b..2bdd910 100644
+--- a/README.md
++++ b/README.md
+@@ -89,6 +89,7 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/outbox` | emails queued for requesters, newest first; `ticketId` narrows it |
+ | `GET /api/reports/sla?month=2026-03` | met and breached targets of the tickets resolved in a month |
+ | `GET /api/reports/billing?month=2026-03` | billable time per ticket in a month |
++| `GET /api/reports/departments?month=2026-03` | billable time per department in a month |
+ | `GET /api/reports/workload?month=2026-03` | open tickets and logged time per active person |
+ | `GET /api/portal/tickets/:id` | the ticket as its requester sees it, with the time billed so far; needs `X-Requester-Email` |
+ | `POST /api/portal/tickets/:id/reopen` | the requester reopens a resolved or closed ticket |
+diff --git a/server/src/reports/departmentReport.ts b/server/src/reports/departmentReport.ts
+new file mode 100644
+index 0000000..57a05c2
+--- /dev/null
++++ b/server/src/reports/departmentReport.ts
+@@ -0,0 +1,31 @@
++// The billing report again, one line per department: what Finance puts on the invoices.
++import { billableMinutes } from '../../../shared/billing.ts';
++import type { DepartmentBillingReport, DepartmentBillingRow } from '../../../shared/reports.ts';
++import type { TimeEntry } from '../../../shared/types.ts';
++import type { MemoryDb } from '../repositories/memory/db.ts';
++import { inMonth } from './month.ts';
++
++export function buildDepartmentReport(db: MemoryDb, month: string): DepartmentBillingReport {
++  const byDepartment = new Map<number | null, TimeEntry[]>();
++  for (const entry of db.timeEntries.values()) {
++    const ticket = db.tickets.get(entry.ticketId);
++    if (!ticket || !inMonth(entry.date, month)) continue;
++    const entries = byDepartment.get(ticket.departmentId) ?? [];
++    entries.push(entry);
++    byDepartment.set(ticket.departmentId, entries);
++  }
++
++  const rows: DepartmentBillingRow[] = [];
++  for (const [departmentId, entries] of byDepartment) {
++    const department = departmentId === null ? undefined : db.departments.get(departmentId);
++    rows.push({
++      departmentId,
++      name: department?.name ?? 'No department',
++      costCentre: department?.costCentre ?? '',
++      billableMinutes: billableMinutes(entries),
++    });
++  }
++  // By name, and what belongs to no department after them.
++  rows.sort((a, b) => Number(a.departmentId === null) - Number(b.departmentId === null) || a.name.localeCompare(b.name));
++  return { month, rows, totalBillableMinutes: rows.reduce((sum, row) => sum + row.billableMinutes, 0) };
++}
+diff --git a/server/src/routes/reports.ts b/server/src/routes/reports.ts
+index c887276..9c3b43c 100644
+--- a/server/src/routes/reports.ts
++++ b/server/src/routes/reports.ts
+@@ -1,6 +1,7 @@
+ import type { Router } from '../http/router.ts';
+ import type { MemoryDb } from '../repositories/memory/db.ts';
+ import { buildBillingReport } from '../reports/billingReport.ts';
++import { buildDepartmentReport } from '../reports/departmentReport.ts';
+ import { readMonth } from '../reports/month.ts';
+ import { buildSlaReport } from '../reports/slaReport.ts';
+ import { buildWorkloadReport } from '../reports/workloadReport.ts';
+@@ -9,5 +10,6 @@ import { buildWorkloadReport } from '../reports/workloadReport.ts';
+ export function registerReportRoutes(router: Router, db: MemoryDb): void {
+   router.get('/api/reports/sla', ({ query }) => ({ body: buildSlaReport(db, readMonth(query)) }));
+   router.get('/api/reports/billing', ({ query }) => ({ body: buildBillingReport(db, readMonth(query)) }));
++  router.get('/api/reports/departments', ({ query }) => ({ body: buildDepartmentReport(db, readMonth(query)) }));
+   router.get('/api/reports/workload', ({ query }) => ({ body: buildWorkloadReport(db, readMonth(query)) }));
+ }
+diff --git a/server/test/reports.api.test.ts b/server/test/reports.api.test.ts
+index f0f8f6b..a2c5f99 100644
+--- a/server/test/reports.api.test.ts
++++ b/server/test/reports.api.test.ts
+@@ -59,6 +59,27 @@ describe('reports API', () => {
+     });
+   });
+ 
++  it('adds the billable time up by department', async () => {
++    await api.request('POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] });
++    const id = await ticket({ requester: 'kim@sales.acme.example' });
++    const other = await ticket({ requester: 'lee@sales.acme.example' });
++    const nobody = await ticket();
++    for (const [on, duration] of [[id, '10m'], [id, '10m'], [other, '40m'], [nobody, '5m']]) {
++      await api.request('POST', `/api/tickets/${on}/time`, { duration, date: '2026-03-04' });
++    }
++    await api.request('PATCH', '/api/departments/1', { active: false });
++    const res = await api.request('GET', '/api/reports/departments?month=2026-03');
++    assert.deepEqual(res.body, {
++      month: '2026-03',
++      rows: [
++        { departmentId: 1, name: 'Sales', costCentre: 'CC-4100', billableMinutes: 75 },
++        { departmentId: null, name: 'No department', costCentre: '', billableMinutes: 15 },
++      ],
++      totalBillableMinutes: 90,
++    });
++    assert.deepEqual((await api.request('GET', '/api/reports/departments?month=2026-04')).body.rows, []);
++  });
++
+   it('shows the open work of every active person', async () => {
+     await ticket({ assigneeId: 'u2' });
+     await ticket({ assigneeId: 'u2', priority: 'urgent' });
+diff --git a/shared/reports.ts b/shared/reports.ts
+index 42fc715..25ad8f3 100644
+--- a/shared/reports.ts
++++ b/shared/reports.ts
+@@ -29,6 +29,20 @@ export interface BillingReport {
+   totalBillableMinutes: number;
+ }
+ 
++export interface DepartmentBillingRow {
++  /** Null for the time on tickets that belong to no department. */
++  departmentId: number | null;
++  name: string;
++  costCentre: string;
++  billableMinutes: number;
++}
++
++export interface DepartmentBillingReport {
++  month: string;
++  rows: DepartmentBillingRow[];
++  totalBillableMinutes: number;
++}
++
+ export interface WorkloadRow {
+   userId: string;
+   name: string;
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index 281f695..aaabc56 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -1,5 +1,5 @@
+ import { toSearchParams, type TicketQuery } from '../../../shared/query.ts';
+-import type { BillingReport, SlaReport, WorkloadReport } from '../../../shared/reports.ts';
++import type { BillingReport, DepartmentBillingReport, SlaReport, WorkloadReport } from '../../../shared/reports.ts';
+ import type {
+   ActivityEvent,
+   ApiErrorBody,
+@@ -70,6 +70,7 @@ export interface ApiClient {
+   getPortalTicket(ticketId: number, requester: string): Promise<PortalTicket>;
+   getSlaReport(month: string): Promise<SlaReport>;
+   getBillingReport(month: string): Promise<BillingReport>;
++  getDepartmentReport(month: string): Promise<DepartmentBillingReport>;
+   getWorkloadReport(month: string): Promise<WorkloadReport>;
+   /** Where the browser downloads the list as CSV: the same filters and order, every page. */
+   exportUrl(query: TicketQuery): string;
+@@ -144,6 +145,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+       request('GET', `/api/portal/tickets/${ticketId}`, undefined, { 'X-Requester-Email': requester }),
+     getSlaReport: (month) => request('GET', `/api/reports/sla?month=${encodeURIComponent(month)}`),
+     getBillingReport: (month) => request('GET', `/api/reports/billing?month=${encodeURIComponent(month)}`),
++    getDepartmentReport: (month) => request('GET', `/api/reports/departments?month=${encodeURIComponent(month)}`),
+     getWorkloadReport: (month) => request('GET', `/api/reports/workload?month=${encodeURIComponent(month)}`),
+     exportUrl(query) {
+       const { page: _page, pageSize: _pageSize, ...rest } = query;
+diff --git a/web/src/pages/ReportsPage.test.tsx b/web/src/pages/ReportsPage.test.tsx
+index 5385a1e..e3e2e36 100644
+--- a/web/src/pages/ReportsPage.test.tsx
++++ b/web/src/pages/ReportsPage.test.tsx
+@@ -33,6 +33,7 @@ describe('ReportsPage', () => {
+     const sla = await screen.findByRole('table', { name: 'SLA by priority' });
+     await expect.poll(() => cells(sla)[0]).toEqual(['Urgent', '1', '0', '1']);
+     expect(cells(screen.getByRole('table', { name: 'Billable hours by ticket' }))).toEqual([['VPN drops', 'someone@acme.example', '1.00']]);
++    expect(cells(screen.getByRole('table', { name: 'Billable hours by department' }))).toEqual([['No department', '', '1.00']]);
+     expect(screen.getByText('Total billable: 1.00 hours')).toBeInTheDocument();
+     const grace = cells(screen.getByRole('table', { name: 'Workload by person' })).find((row) => row[0] === 'Grace Hopper')!;
+     expect([grace[0], grace[1], grace[3]]).toEqual(['Grace Hopper', '1', '50m']);
+@@ -43,5 +44,6 @@ describe('ReportsPage', () => {
+     fireEvent.change(await screen.findByLabelText('Month'), { target: { value: '2025-01' } });
+     expect(await screen.findByText('No time was logged in this month.')).toBeInTheDocument();
+     expect(screen.getByText('Total billable: 0.00 hours')).toBeInTheDocument();
++    expect(screen.queryByRole('table', { name: 'Billable hours by department' })).not.toBeInTheDocument();
+   });
+ });
+diff --git a/web/src/pages/ReportsPage.tsx b/web/src/pages/ReportsPage.tsx
+index bed808d..b5619a4 100644
+--- a/web/src/pages/ReportsPage.tsx
++++ b/web/src/pages/ReportsPage.tsx
+@@ -3,7 +3,7 @@
+ import { Component, type ChangeEvent, type ContextType } from 'react';
+ import { formatHours } from '../../../shared/billing.ts';
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+-import type { BillingReport, SlaReport, WorkloadReport } from '../../../shared/reports.ts';
++import type { BillingReport, DepartmentBillingReport, SlaReport, WorkloadReport } from '../../../shared/reports.ts';
+ import { MONTH_PATTERN } from '../../../shared/reports.ts';
+ import { ApiContext } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+@@ -21,6 +21,7 @@ interface State {
+   failure?: unknown;
+   sla?: SlaReport;
+   billing?: BillingReport;
++  departments?: DepartmentBillingReport;
+   workload?: WorkloadReport;
+ }
+ 
+@@ -48,9 +49,14 @@ export class ReportsPage extends Component<object, State> {
+     const month = this.state.month;
+     const request = ++this.request;
+     this.setState({ loading: true, failure: undefined });
+-    Promise.all([api.getSlaReport(month), api.getBillingReport(month), api.getWorkloadReport(month)]).then(
+-      ([sla, billing, workload]) => {
+-        if (request === this.request) this.setState({ loading: false, sla, billing, workload });
++    Promise.all([
++      api.getSlaReport(month),
++      api.getBillingReport(month),
++      api.getDepartmentReport(month),
++      api.getWorkloadReport(month),
++    ]).then(
++      ([sla, billing, departments, workload]) => {
++        if (request === this.request) this.setState({ loading: false, sla, billing, departments, workload });
+       },
+       (failure: unknown) => {
+         if (request === this.request) this.setState({ loading: false, failure });
+@@ -63,7 +69,7 @@ export class ReportsPage extends Component<object, State> {
+   };
+ 
+   render() {
+-    const { month, loading, failure, sla, billing, workload } = this.state;
++    const { month, loading, failure, sla, billing, departments, workload } = this.state;
+     return (
+       <section className="reports">
+         <h1>Reports</h1>
+@@ -127,6 +133,26 @@ export class ReportsPage extends Component<object, State> {
+                 </tbody>
+               </table>
+             )}
++            {departments && departments.rows.length > 0 && (
++              <table aria-label="Billable hours by department">
++                <thead>
++                  <tr>
++                    <th scope="col">Department</th>
++                    <th scope="col">Cost centre</th>
++                    <th scope="col">Billable hours</th>
++                  </tr>
++                </thead>
++                <tbody>
++                  {departments.rows.map((row) => (
++                    <tr key={row.departmentId}>
++                      <th scope="row">{row.name}</th>
++                      <td>{row.costCentre}</td>
++                      <td>{formatHours(row.billableMinutes)}</td>
++                    </tr>
++                  ))}
++                </tbody>
++              </table>
++            )}
+             <p>Total billable: {formatHours(billing.totalBillableMinutes)} hours</p>
+           </section>
+         )}

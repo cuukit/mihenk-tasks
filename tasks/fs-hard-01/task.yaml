@@ -1,8 +1,0 @@
-id: fs-hard-01
-title: Tickets of people who left lose their assignee
-fixture: desk
-set: dev
-tags: { complexity: low, area: fullstack, kind: bugfix }
-expect: solved
-budget: { minutes: 45 }
-grade: { hidden: [npx, vitest, run, hidden-tests/] }

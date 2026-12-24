@@ -1,0 +1,8 @@
+id: dl-07
+title: Put a ticket on hold until a day
+fixture: desk-app
+set: merge
+tags: { complexity: very-high, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

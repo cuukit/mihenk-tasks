@@ -1,0 +1,145 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/portal/portalService.ts b/server/src/portal/portalService.ts
+index df6abb9..fee4bb8 100644
+--- a/server/src/portal/portalService.ts
++++ b/server/src/portal/portalService.ts
+@@ -1,4 +1,4 @@
+-import { BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
++import { billableMinutes } from '../../../shared/billing.ts';
+ import type { PortalTicket, Status, Ticket } from '../../../shared/types.ts';
+ import type { Clock } from '../clock.ts';
+ import { NotFoundError, TransitionError } from '../errors.ts';
+@@ -25,8 +25,7 @@ export function createPortalService(repos: Repositories, clock: Clock, bus: Even
+ 
+   // Departments asked to see what a ticket costs them before the invoice arrives.
+   function chargedMinutes(ticketId: number): number {
+-    const spent = repos.time.listByTicket(ticketId).reduce((sum, entry) => sum + entry.minutes, 0);
+-    return Math.ceil(spent / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
++    return billableMinutes(repos.time.listByTicket(ticketId));
+   }
+ 
+   function present(ticket: Ticket): PortalTicket {
+diff --git a/server/src/routes/export.ts b/server/src/routes/export.ts
+index a796367..b2b10e8 100644
+--- a/server/src/routes/export.ts
++++ b/server/src/routes/export.ts
+@@ -1,6 +1,6 @@
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+ import { parseTicketQuery, type SortKey } from '../../../shared/query.ts';
+-import { formatHours, BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
++import { billableMinutes, formatHours } from '../../../shared/billing.ts';
+ import { SLA_STATE_LABELS, slaState } from '../../../shared/sla.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import type { TicketSummary } from '../../../shared/types.ts';
+@@ -48,8 +48,8 @@ export function registerExportRoutes(router: Router, repos: Repositories): void
+     const now = new Date();
+     const rows: Array<Array<string | number>> = [HEADER];
+     for (const ticket of tickets) {
+-      const minutes = repos.time.listByTicket(ticket.id).reduce((sum, entry) => sum + entry.minutes, 0);
+-      const billable = Math.ceil(minutes / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
++      const entries = repos.time.listByTicket(ticket.id);
++      const minutes = entries.reduce((sum, entry) => sum + entry.minutes, 0);
+       rows.push([
+         ticket.id,
+         ticket.title,
+@@ -62,7 +62,7 @@ export function registerExportRoutes(router: Router, repos: Repositories): void
+         ticket.slaDueAt,
+         SLA_STATE_LABELS[slaState(ticket, now)],
+         minutes,
+-        formatHours(billable),
++        formatHours(billableMinutes(entries)),
+       ]);
+     }
+ 
+diff --git a/server/test/export.api.test.ts b/server/test/export.api.test.ts
+index 40f02a8..0b31a3e 100644
+--- a/server/test/export.api.test.ts
++++ b/server/test/export.api.test.ts
+@@ -83,6 +83,6 @@ describe('CSV export', () => {
+     await api.request('POST', `/api/tickets/${id}/time`, { duration: '20m', date: '2026-03-10' });
+     await api.request('POST', `/api/tickets/${id}/time`, { duration: '20m', date: '2026-03-10' });
+     const rows = parse((await exportCsv()).text);
+-    assert.deepEqual(rows[1].slice(10), ['40', '0.75']);
++    assert.deepEqual(rows[1].slice(10), ['40', '1.00']);
+   });
+ });
+diff --git a/server/test/portal.api.test.ts b/server/test/portal.api.test.ts
+index 4e084d3..918bc3c 100644
+--- a/server/test/portal.api.test.ts
++++ b/server/test/portal.api.test.ts
+@@ -36,6 +36,11 @@ describe('requester portal API', () => {
+     await api.request('POST', `/api/tickets/${ticketId}/time`, { duration: '1h 10m', date: '2026-03-10' }, { 'X-User-Id': 'u2' });
+     const res = await api.request('GET', `/api/portal/tickets/${ticketId}`, undefined, asRequester);
+     assert.equal(res.body.billableMinutes, 75);
++    await api.request('POST', `/api/tickets/${ticketId}/time`, { duration: '5m', date: '2026-03-10' }, { 'X-User-Id': 'u2' });
++    const report = await api.request('GET', '/api/reports/billing?month=2026-03');
++    const after = await api.request('GET', `/api/portal/tickets/${ticketId}`, undefined, asRequester);
++    assert.equal(after.body.billableMinutes, 90);
++    assert.equal(after.body.billableMinutes, report.body.totalBillableMinutes);
+   });
+ 
+   it('hides tickets from anyone but their requester', async () => {
+diff --git a/tests/integration/time.test.tsx b/tests/integration/time.test.tsx
+index 54fccc1..7dfd351 100644
+--- a/tests/integration/time.test.tsx
++++ b/tests/integration/time.test.tsx
+@@ -57,4 +57,13 @@ describe('logging time on a ticket', () => {
+     await user.click(within(entries).getByRole('button', { name: 'Remove 30m on 10 Mar 2026' }));
+     await expect.poll(() => screen.queryByText('Total: 45m · Billable: 45m')).toBeInTheDocument();
+   });
++
++  it('bills every entry on its own', async () => {
++    const ticket = await createTicket(server);
++    for (const duration of ['20m', '10m', '5m']) {
++      await apiRequest(server, 'POST', `/api/tickets/${ticket.id}/time`, { duration, date: '2026-03-10' });
++    }
++    renderApp(server, { path: `/tickets/${ticket.id}` });
++    expect(await screen.findByText('Total: 35m · Billable: 1h')).toBeInTheDocument();
++  });
+ });
+diff --git a/web/src/components/TimeLog.tsx b/web/src/components/TimeLog.tsx
+index daca82e..dd978ca 100644
+--- a/web/src/components/TimeLog.tsx
++++ b/web/src/components/TimeLog.tsx
+@@ -1,11 +1,12 @@
+ import { useState, type FormEvent } from 'react';
++import { billableMinutes } from '../../../shared/billing.ts';
+ import type { TicketTime, TimeEntry } from '../../../shared/types.ts';
+ import { validateTimeEntryInput, type FieldErrors } from '../../../shared/validation.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ApiError } from '../api/client.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDay, formatDuration } from '../lib/format.ts';
+-import { billableOf, todayIso } from '../lib/time.ts';
++import { todayIso } from '../lib/time.ts';
+ import { ErrorMessage } from './ErrorMessage.tsx';
+ import { FormField } from './FormField.tsx';
+ 
+@@ -88,7 +89,7 @@ export function TimeLog({ ticketId, time, onChange }: TimeLogProps) {
+             ))}
+           </ul>
+           <p className="time-total">
+-            Total: {formatDuration(time.totalMinutes * MINUTE)} · Billable: {formatDuration(billableOf(time.totalMinutes) * MINUTE)}
++            Total: {formatDuration(time.totalMinutes * MINUTE)} · Billable: {formatDuration(billableMinutes(time.entries) * MINUTE)}
+           </p>
+         </>
+       )}
+diff --git a/web/src/lib/time.ts b/web/src/lib/time.ts
+index 741f460..b0fa4f1 100644
+--- a/web/src/lib/time.ts
++++ b/web/src/lib/time.ts
+@@ -1,5 +1,3 @@
+-import { BILLING_INCREMENT_MINUTES } from '../../../shared/billing.ts';
+-
+ // en-CA writes days as YYYY-MM-DD, the format of a date input.
+ const ISO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' });
+ 
+@@ -7,8 +5,3 @@ const ISO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' });
+ export function todayIso(): string {
+   return ISO_DAY.format();
+ }
+-
+-/** What the logged time is billed as. */
+-export function billableOf(totalMinutes: number): number {
+-  return Math.ceil(totalMinutes / BILLING_INCREMENT_MINUTES) * BILLING_INCREMENT_MINUTES;
+-}

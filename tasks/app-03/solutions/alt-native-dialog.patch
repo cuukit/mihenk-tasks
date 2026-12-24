@@ -1,0 +1,145 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/components/QuantityInput.tsx b/src/components/QuantityInput.tsx
+index 8fea57a..f3311fa 100644
+--- a/src/components/QuantityInput.tsx
++++ b/src/components/QuantityInput.tsx
+@@ -1,3 +1,5 @@
++import { useRef } from 'react';
++
+ interface QuantityInputProps {
+   /** Accessible name of the number field, e.g. "Quantity for Fountain Pen". */
+   label: string;
+@@ -8,7 +10,13 @@ interface QuantityInputProps {
+ }
+ 
+ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: QuantityInputProps) {
++  const field = useRef<HTMLInputElement>(null);
+   const clamp = (n: number) => Math.min(max, Math.max(min, n));
++  const step = (to: number) => {
++    // The last step switches its button off, and a button that is off drops the focus out of whatever it stands in.
++    if (to <= min || to >= max) field.current?.focus();
++    onChange(clamp(to));
++  };
+   return (
+     <div className="quantity">
+       <button
+@@ -16,11 +24,12 @@ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: Qua
+         className="quantity__step"
+         aria-label={`Decrease ${label.toLowerCase()}`}
+         disabled={value <= min}
+-        onClick={() => onChange(clamp(value - 1))}
++        onClick={() => step(value - 1)}
+       >
+         −
+       </button>
+       <input
++        ref={field}
+         type="number"
+         className="quantity__input"
+         aria-label={label}
+@@ -37,7 +46,7 @@ export function QuantityInput({ label, value, min = 1, max = 99, onChange }: Qua
+         className="quantity__step"
+         aria-label={`Increase ${label.toLowerCase()}`}
+         disabled={value >= max}
+-        onClick={() => onChange(clamp(value + 1))}
++        onClick={() => step(value + 1)}
+       >
+         +
+       </button>
+diff --git a/src/features/products/ProductCard.tsx b/src/features/products/ProductCard.tsx
+index 6fbda12..2bf72a6 100644
+--- a/src/features/products/ProductCard.tsx
++++ b/src/features/products/ProductCard.tsx
+@@ -1,3 +1,4 @@
++import { useState } from 'react';
+ import { Link } from 'react-router';
+ import type { Product } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+@@ -7,11 +8,13 @@ import { useToast } from '../../components/Toast';
+ import { formatMoney } from '../../utils/money';
+ import { stockBadge, stockLevel } from '../../utils/stock';
+ import { useCart } from '../cart/CartContext';
++import { QuickLook } from './QuickLook';
+ 
+ export function ProductCard({ product, categoryName }: { product: Product; categoryName: string }) {
+   const { dispatch } = useCart();
+   const { track } = useAnalytics();
+   const toast = useToast();
++  const [looking, setLooking] = useState(false);
+   const outOfStock = product.stock === 0;
+   const badge = stockBadge(product.stock);
+ 
+@@ -40,6 +43,10 @@ export function ProductCard({ product, categoryName }: { product: Product; categ
+         >
+           Add to cart
+         </Button>
++        <Button size="sm" onClick={() => setLooking(true)}>
++          Quick view
++        </Button>
++        {looking && <QuickLook product={product} onClosed={() => setLooking(false)} />}
+       </article>
+     </li>
+   );
+diff --git a/src/features/products/QuickLook.css b/src/features/products/QuickLook.css
+new file mode 100644
+index 0000000..0b58895
+--- /dev/null
++++ b/src/features/products/QuickLook.css
+@@ -0,0 +1,3 @@
++.quick-look { border: 0; border-radius: var(--radius); width: min(28rem, calc(100vw - 4rem)); }
++.quick-look__close { float: right; }
++html:has(.quick-look[open]) { overflow: hidden; }
+diff --git a/src/features/products/QuickLook.tsx b/src/features/products/QuickLook.tsx
+new file mode 100644
+index 0000000..7d4d394
+--- /dev/null
++++ b/src/features/products/QuickLook.tsx
+@@ -0,0 +1,48 @@
++import { useEffect, useRef, useState } from 'react';
++import { Link } from 'react-router';
++import type { Product } from '../../api/types';
++import { useAnalytics } from '../../analytics/AnalyticsContext';
++import { Button } from '../../components/Button';
++import { QuantityInput } from '../../components/QuantityInput';
++import { useToast } from '../../components/Toast';
++import { formatMoney } from '../../utils/money';
++import { useCart } from '../cart/CartContext';
++import './QuickLook.css';
++
++/** The browser's own modal dialog: it keeps the focus, closes on Escape and gives the focus back. */
++export function QuickLook({ product, onClosed }: { product: Product; onClosed: () => void }) {
++  const dialog = useRef<HTMLDialogElement>(null);
++  const [quantity, setQuantity] = useState(1);
++  const { dispatch } = useCart();
++  const { track } = useAnalytics();
++  const toast = useToast();
++  useEffect(() => dialog.current?.showModal(), []);
++
++  const add = () => {
++    dispatch({ type: 'add', product, quantity });
++    track({ name: 'add_to_cart', productId: product.id, quantity, source: 'list' });
++    toast.show(`Added ${product.name} to your cart`);
++    dialog.current?.close();
++  };
++
++  return (
++    <dialog ref={dialog} className="quick-look" aria-labelledby="quick-look-title" onClose={onClosed}>
++      <form method="dialog" className="quick-look__close">
++        <button type="submit" aria-label="Close">
++          ×
++        </button>
++      </form>
++      <h2 id="quick-look-title">{product.name}</h2>
++      <p>{formatMoney(product.price)}</p>
++      <p>{product.description}</p>
++      <p>{product.stock > 0 ? `${product.stock} in stock` : 'Out of stock'}</p>
++      <QuantityInput label="Quantity" value={quantity} max={Math.max(product.stock, 1)} onChange={setQuantity} />{' '}
++      <Button variant="primary" disabled={product.stock === 0} onClick={add}>
++        Add to cart
++      </Button>
++      <p>
++        <Link to={`/products/${product.id}`}>See full details</Link>
++      </p>
++    </dialog>
++  );
++}

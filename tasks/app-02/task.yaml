@@ -1,0 +1,8 @@
+id: app-02
+title: Keep the total and the next step in view on a phone
+fixture: shop-web-app
+set: dev
+tags: { complexity: medium, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
