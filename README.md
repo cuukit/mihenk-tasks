@@ -143,10 +143,13 @@ question app delivery asks of a whole application. No trap and no real task
 went, also not those every tool passes: dropping those would be choosing by
 result. Git keeps the removed tasks, and an id is never used again.
 
-One removal does help a tool. In a recorded run Lonca, which Mihenk's makers
-also make, claimed cl-03 done when it was not, and Claude Code solved it. The
-other checklist tasks that were run were solved by both. The kind went whole,
-cl-03 with it, and runs from before keep their result.
+No removal helps a tool. Every recorded attempt at one of these was right,
+by Lonca (which Mihenk's makers also make) and by Claude Code. Two of Lonca's
+at cl-03 are recorded as a false done: their hidden test wanted the fields
+inside one table row, which the issue does not ask for. It was corrected the
+day after, and both branches pass the corrected test. Runs from before keep
+the result they recorded. (This file under the tag v0.9.0 still says that the
+removal helps Lonca, which was wrong.)
 
 ## Sets
 
