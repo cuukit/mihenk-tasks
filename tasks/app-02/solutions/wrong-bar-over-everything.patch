@@ -28,10 +28,12 @@ index 8953873..d42c842 100644
          open={confirmingClear}
 diff --git a/src/features/cart/NextStepBar.css b/src/features/cart/NextStepBar.css
 new file mode 100644
-index 0000000..b62c2fe
+index 0000000..60039ef
 --- /dev/null
 +++ b/src/features/cart/NextStepBar.css
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,21 @@
++/* On a wide screen the wrapper is not there for the layout: the button stands and stretches as it did. */
++.next-step { display: contents; }
 +.next-step__total { display: none; }
 +@media (max-width: 760px) {
 +  .next-step {

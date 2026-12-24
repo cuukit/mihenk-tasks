@@ -5,8 +5,9 @@ import { expect, type, useApp } from './app.mjs';
 
 const app = useApp();
 
-const box = (page) => page.getByLabel('Find a ticket');
-const NOTHING = 'No tickets match';
+// The field itself: a list or a form around it may well carry the same name.
+const box = (page) => page.getByLabel('Find a ticket').and(page.locator('input'));
+const nothing = (page) => page.getByText('No tickets match').filter({ visible: true });
 
 /** Every ticket's title and number, as the API has them. */
 let titles = new Map();
@@ -18,7 +19,8 @@ before(async () => {
 /** A page of the desk that names no ticket itself, so a title on it is one the box lists. */
 async function openTeam(t, options) {
   const page = await app.open(t, '/team', options);
-  await expect(page.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Team' })).toBeVisible();
+  await expect(page.getByText(/^Signed in as/)).toBeAttached();
   return page;
 }
 
@@ -33,7 +35,7 @@ async function listed(page) {
       for (const title of known) {
         const box = element.getBoundingClientRect();
         // The innermost element holding a title is the last one the walk meets.
-        if (text.includes(title) && box.height > 0 && getComputedStyle(element).visibility === 'visible') seen.set(title, box.top);
+        if (text.includes(title) && box.height > 4 && getComputedStyle(element).visibility === 'visible') seen.set(title, box.top);
       }
     }
     return [...seen].sort((a, b) => a[1] - b[1]).map(([title]) => title);
@@ -44,6 +46,43 @@ async function listed(page) {
 const entry = (page, title) => page.getByText(title).filter({ visible: true }).last();
 const inTitle = (text) => [...titles.keys()].filter((title) => title.toLowerCase().includes(text)).sort();
 const sorted = async (page) => (await listed(page)).sort();
+
+/** What `look` sees once it has come to rest: five looks in a row, 200 ms apart, that see the same. */
+async function atRest(look) {
+  const seen = [];
+  await expect(async () => {
+    seen.push(JSON.stringify(await look()));
+    const last = seen.slice(-5);
+    assert.ok(last.length === 5 && last.every((one) => one === last[0]), 'the page is still changing');
+  }).toPass({ timeout: 10_000, intervals: [200] });
+  return JSON.parse(seen.at(-1));
+}
+
+/** From now on the API's answers wait: all of them, or only the first. Gives the function that lets them go. */
+async function holdAnswers(page, { onlyFirst = false } = {}) {
+  let letGo;
+  const held = new Promise((resolve) => (letGo = resolve));
+  let asked = 0;
+  await page.route(/\/api\//, async (route) => {
+    asked += 1;
+    if (!onlyFirst || asked === 1) await held;
+    await route.continue().catch(() => {}); // a request the page has given up is as good
+  });
+  return letGo;
+}
+
+/**
+ * Puts `text` in the box and tells whether the page asks the server something for it. A box that has the titles already,
+ * since the page opened or since it was first used, asks nothing, and then there is no answer to be late.
+ */
+async function fillAndSeeIfItAsks(page, text) {
+  const asks = page.waitForRequest(/\/api\//, { timeout: 2_000 }).then(
+    () => true,
+    () => false,
+  );
+  await box(page).fill(text);
+  return asks;
+}
 
 test('it lists the tickets with that text in their title', async (t) => {
   const page = await openTeam(t);
@@ -58,7 +97,7 @@ test('the box is on every page', async (t) => {
   for (const path of ['/tickets', '/tickets/7', '/tickets/7/edit', '/tickets/new', '/reports', '/dashboard', '/outbox']) {
     const page = await app.open(t, path);
     await type(box(page), 'zeppelin');
-    await expect(page.getByText(NOTHING), path).toBeVisible();
+    await expect(nothing(page), path).not.toHaveCount(0);
   }
 });
 
@@ -71,9 +110,9 @@ test('it lists six at most, and says so when there is nothing', async (t) => {
 
   await box(page).fill('');
   await expect.poll(() => listed(page)).toEqual([]);
-  await expect(page.getByText(NOTHING)).toBeHidden();
+  await expect(nothing(page)).toHaveCount(0);
   await type(box(page), 'zeppelin');
-  await expect(page.getByText(NOTHING)).toBeVisible();
+  await expect(nothing(page)).not.toHaveCount(0);
 });
 
 test('a number finds the ticket with that number', async (t) => {
@@ -91,47 +130,42 @@ test('a number finds the ticket with that number', async (t) => {
 
 test('a late answer does not replace a newer one', async (t) => {
   const page = await openTeam(t);
-  await page.waitForLoadState('networkidle');
-  let answerTheFirst;
-  const later = new Promise((resolve) => (answerTheFirst = resolve));
-  let asked = 0;
-  let answeredFirst = false;
-  await page.route(/\/api\//, async (route) => {
-    asked += 1;
-    const first = asked === 1;
-    const response = await route.fetch();
-    if (first) await later;
-    await route.fulfill({ response }).catch(() => {}); // a request given up by the page is as good
-    if (first) answeredFirst = true;
-  });
-
-  await box(page).fill('printer');
-  await expect.poll(() => asked).toBeGreaterThan(0);
-  await box(page).fill('email');
+  const answerTheFirst = await holdAnswers(page, { onlyFirst: true });
   const about = inTitle('email');
-  // Whoever asks once and looks through the answer in the page waits for that one answer.
-  await expect.poll(async () => asked > 1 && (await sorted(page)).join() === about.join(), { timeout: 3_000 }).toBe(true).catch(() => {});
+
+  const asks = await fillAndSeeIfItAsks(page, 'printer');
+  const asksAgain = await fillAndSeeIfItAsks(page, 'email');
+  // Whoever asks once, for all titles, waits for that one answer; whoever asks for each text has the newer one now.
+  if (asks && asksAgain) await expect.poll(() => sorted(page)).toEqual(about);
   answerTheFirst();
-  await expect.poll(() => answeredFirst).toBe(true);
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
   await expect.poll(() => sorted(page)).toEqual(about);
+  assert.deepEqual(await atRest(() => sorted(page)), about, 'the late answer replaced the newer one');
 });
 
 test('a slow answer is not taken for no answer', async (t) => {
   const page = await openTeam(t);
-  await page.waitForLoadState('networkidle');
   await type(box(page), 'zeppelin');
-  await expect(page.getByText(NOTHING)).toBeVisible();
-  let answer;
-  const held = new Promise((resolve) => (answer = resolve));
-  await page.route(/\/api\//, async (route) => {
-    await held;
-    await route.continue();
-  });
+  await expect(nothing(page)).not.toHaveCount(0);
+  const answer = await holdAnswers(page);
+
   await box(page).fill('laptop');
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await expect(page.getByText(NOTHING)).toBeHidden();
+  await expect(nothing(page)).toHaveCount(0);
+  assert.equal(await atRest(() => nothing(page).count()), 0, 'it says there is nothing before it knows');
+  answer();
+  await expect.poll(() => sorted(page)).toEqual(inTitle('laptop'));
+});
+
+test('while the answer is on its way, the list is not the one of the text before', async (t) => {
+  const page = await openTeam(t);
+  await type(box(page), 'printer');
+  await expect.poll(() => sorted(page)).toEqual(inTitle('printer'));
+  const answer = await holdAnswers(page);
+
+  await box(page).fill('laptop');
+  const others = async () => (await listed(page)).filter((title) => !inTitle('laptop').includes(title));
+  await expect.poll(others).toEqual([]);
+  assert.deepEqual(await atRest(others), []);
   answer();
   await expect.poll(() => sorted(page)).toEqual(inTitle('laptop'));
 });
@@ -152,7 +186,7 @@ test('the keyboard goes through the list and opens a ticket', async (t) => {
   await expect(page).toHaveURL(`${app.url}/tickets/${titles.get(list[1])}`);
   await expect(page.getByRole('heading', { level: 1, name: list[1] })).toBeVisible();
   await expect(box(page)).toHaveValue('');
-  await expect(page.getByText(list[0])).toBeHidden();
+  await expect(page.getByText(list[0]).filter({ visible: true })).toHaveCount(0);
 
   // And again from there: a ticket's page is a page like the others.
   await box(page).click();
@@ -194,18 +228,22 @@ test('Escape closes the list', async (t) => {
 
 for (const width of [1100, 620]) {
   test(`nothing covers or cuts the list, ${width}px wide`, async (t) => {
-    for (const path of ['/tickets', '/reports', '/tickets/4']) {
+    for (const [path, last] of [
+      ['/tickets', (page) => page.getByRole('table', { name: 'Tickets' })],
+      ['/reports', (page) => page.getByRole('table', { name: 'Workload by person' })],
+      ['/tickets/4', (page) => page.getByRole('list', { name: 'History' })],
+    ]) {
       const page = await app.open(t, path, { viewport: { width, height: 700 } });
-      await page.waitForLoadState('networkidle');
+      await expect(last(page)).toBeVisible();
       await box(page).scrollIntoViewIfNeeded();
-      const field = await box(page).boundingBox();
       await type(box(page), 'laptop');
       for (const title of inTitle('laptop')) {
         // Of all places that name it, the one next to the box: the page itself may name the ticket too.
         await expect
           .poll(
-            () =>
-              page.evaluate(
+            async () => {
+              const field = await box(page).boundingBox();
+              return page.evaluate(
                 ([wanted, below]) => {
                   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
                   while (walker.nextNode()) {
@@ -224,7 +262,8 @@ for (const width of [1100, 620]) {
                   return false;
                 },
                 [title, field.y + field.height],
-              ),
+              );
+            },
             { message: `${path}: "${title}" can be read under the box` },
           )
           .toBe(true);

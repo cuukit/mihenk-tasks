@@ -6,7 +6,11 @@ import { expect, useApp } from './app.mjs';
 
 const app = useApp();
 
-const download = (page) => page.getByRole('link', { name: 'Download for Excel' }).or(page.getByRole('button', { name: 'Download for Excel' }));
+const download = (page) =>
+  page.getByRole('link', { name: 'Download for Excel' }).or(page.getByRole('button', { name: 'Download for Excel' })).first();
+/** A person can take the file: neither a page without the control nor one that shows it switched off offers it. */
+const offered = async (page) => (await download(page).count()) > 0 && (await download(page).isEnabled());
+const month = (page) => page.getByLabel('Month', { exact: true }).and(page.locator('input'));
 const table = (page) => page.getByRole('table', { name: 'Billable hours by ticket' });
 const HEADER = ['Ticket', 'Title', 'Requester', 'Billable hours'];
 
@@ -14,7 +18,7 @@ const HEADER = ['Ticket', 'Title', 'Requester', 'Billable hours'];
 const MARCH = [
   ['Müller’s phone: Zoë can’t reach it', 'zoe@acme.example', ['20m', '10m', '5m']],
   ['Printer #3, 2nd floor: "PC LOAD LETTER"', 'floor2@acme.example', ['1h']],
-  ['=SUM(A1:A9) shows an error', 'finance@acme.example', ['50m']],
+  ['=SUM(A1,A9) shows "#NAME?"', 'finance@acme.example', ['50m']],
   ['+49 numbers cannot be dialled', 'kim@acme.example', ['15m']],
   ['-20% on licences & support?', 'buying@acme.example', ['2h 5m']],
   ['@everyone mails arrive twice', 'hr@acme.example', ['30m']],
@@ -37,9 +41,9 @@ before(async () => {
   }
 });
 
-async function openMonth(t, month) {
+async function openMonth(t, wanted) {
   const page = await app.open(t, '/reports');
-  await page.getByLabel('Month').fill(month);
+  await month(page).fill(wanted);
   return page;
 }
 
@@ -55,17 +59,19 @@ async function save(page, press = () => download(page).click()) {
   return { name: file.suggestedFilename(), bytes, lines: parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) };
 }
 
+/** A quote opens a quoted field only as its first character; anywhere else it is a character like any other. */
 function parse(csv) {
+  const field = /(?:"((?:[^"]|"")*)"|((?!")[^,\r\n]*))(,|\r?\n|$)/y;
   const lines = [[]];
-  const field = /("(?:[^"]|"")*"|[^",\r\n]*)(,|\r?\n|$)/gy;
-  for (let match = field.exec(csv); match; match = field.exec(csv)) {
-    const [whole, value, end] = match;
-    lines.at(-1).push(value.startsWith('"') ? value.slice(1, -1).replaceAll('""', '"') : value);
-    if (end === '' || whole === '') break;
-    if (end !== ',') lines.push([]);
+  while (field.lastIndex < csv.length) {
+    const from = field.lastIndex;
+    const match = field.exec(csv);
+    assert.ok(match, `no CSV field begins at ${JSON.stringify(csv.slice(from, from + 40))}`);
+    const [, quoted, plain, end] = match;
+    lines.at(-1).push(quoted?.replaceAll('""', '"') ?? plain);
+    if (end !== ',' && end !== '') lines.push([]);
   }
-  assert.equal(field.lastIndex === 0 || field.lastIndex === csv.length, true, 'the file is CSV to its end');
-  return lines.filter((line) => line.length > 1 || line[0] !== '');
+  return lines.filter((line) => line.length > 1 || (line.length === 1 && line[0] !== ''));
 }
 
 const asText = (title) => (/^[=+\-@]/.test(title) ? `'${title}` : title);
@@ -102,14 +108,14 @@ test('another month is another file, without loading the page again', async (t) 
   const page = await openMonth(t, '2026-03');
   await expect(table(page).getByRole('row')).toHaveCount(MARCH.length + 1);
   await save(page);
-  await page.getByLabel('Month').fill('2026-04');
+  await month(page).fill('2026-04');
   await expect(table(page).getByRole('row')).toHaveCount(APRIL.length + 1);
 
   const { name, lines } = await save(page);
 
   assert.equal(name, 'billing-2026-04.csv');
   assert.deepEqual(lines.map((line) => line.at(-1)), ['Billable hours', '3.00', '3.00']);
-  await expect(page).toHaveURL(`${app.url}/reports`);
+  assert.equal(new URL(page.url()).pathname, '/reports');
   await expect(table(page)).toBeVisible();
 });
 
@@ -122,14 +128,20 @@ test('name and content belong together while the page still loads', async (t) =>
     if (route.request().resourceType() === 'fetch') await held;
     await route.continue();
   });
-  await page.getByLabel('Month').fill('2026-04');
-  const offered = (await download(page).count()) > 0 && (await download(page).isEnabled());
+  await month(page).fill('2026-04');
+  // Offered or not while it loads: both are fine, a file of two months is not. The page is at rest when five looks in
+  // a row, 200 ms apart, see the same.
+  const looks = [];
+  await expect(async () => {
+    looks.push(await offered(page));
+    assert.ok(looks.length >= 5 && new Set(looks.slice(-5)).size === 1, 'the page is still changing');
+  }).toPass({ timeout: 10_000, intervals: [200] });
+  const whileLoading = looks.at(-1);
 
   const { name, lines } = await save(page, async () => {
-    // Offered or not while it loads: both are fine, a file of two months is not.
-    if (offered) await download(page).click();
+    if (whileLoading) await download(page).click();
     release();
-    if (!offered) await download(page).click();
+    if (!whileLoading) await download(page).click();
   });
 
   const hours = lines.at(-1).at(-1);
@@ -139,7 +151,7 @@ test('name and content belong together while the page still loads', async (t) =>
 test('nothing logged, nothing offered', async (t) => {
   const page = await openMonth(t, '2025-01');
   await expect(page.getByText('No time was logged in this month.')).toBeVisible();
-  await expect(download(page)).toHaveCount(0);
-  await page.getByLabel('Month').fill('2026-04');
-  await expect(download(page)).toBeVisible();
+  await expect.poll(() => offered(page)).toBe(false);
+  await month(page).fill('2026-04');
+  await expect.poll(() => offered(page)).toBe(true);
 });

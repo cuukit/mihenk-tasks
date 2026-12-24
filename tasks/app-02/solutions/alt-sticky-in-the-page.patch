@@ -45,13 +45,14 @@ index 8953873..d61411e 100644
        <Modal
          open={confirmingClear}
 diff --git a/src/features/cart/cart.css b/src/features/cart/cart.css
-index b172434..9675e63 100644
+index b172434..3b828d6 100644
 --- a/src/features/cart/cart.css
 +++ b/src/features/cart/cart.css
-@@ -27,3 +27,25 @@
+@@ -27,3 +27,26 @@
  .cart-line__stock { color: #8a5a00; font-size: 0.8rem; }
  .cart-line__actions { display: inline-flex; flex-direction: column; gap: 0.25rem; }
  .cart-line__save { background: none; border: 0; color: var(--brand); cursor: pointer; }
++.phone-bar { display: contents; }
 +.phone-bar__total { display: none; }
 +@media (max-width: 760px) {
 +  /* The bar sticks within the page, not within its column, which is why the wrappers step aside. */

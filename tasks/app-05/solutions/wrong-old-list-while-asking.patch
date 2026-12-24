@@ -1,0 +1,307 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..54186bf 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -12,6 +12,11 @@ export function registerTicketRoutes(router: Router, services: Services, repos:
+     return { body: services.tickets.list(parsed.value) };
+   });
+ 
++  // For the box in the header: tickets by their number or their title.
++  router.get('/api/tickets/find', ({ query }) => {
++    return { body: services.tickets.find(query.get('text') ?? '') };
++  });
++
+   router.post('/api/tickets', async ({ body, userId }) => {
+     return { status: 201, body: services.tickets.create(await body(), userId) };
+   });
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..469fbfe 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -10,8 +10,13 @@ import { paginate } from '../http/paginate.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import { normalizeLabels } from './labels.ts';
+ 
++/** What the finder lists: enough to choose from at a glance. */
++const FIND_LIMIT = 6;
++
+ export interface TicketService {
+   list(query: ParsedTicketQuery): Page<TicketSummary>;
++  /** The first few tickets with this number (`12` or `#12`) or this text in their title. */
++  find(text: string): TicketSummary[];
+   get(id: number): Ticket;
+   create(raw: unknown, actorId?: string | null): Ticket;
+   update(id: number, raw: unknown, actorId?: string | null): Ticket;
+@@ -42,6 +47,16 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       return paginate(repos.tickets.search(filter, sort), page, pageSize);
+     },
+ 
++    find(text) {
++      const wanted = text.trim().toLowerCase();
++      if (wanted === '') return [];
++      const number = /^#?(\d+)$/.exec(wanted)?.[1];
++      const all = repos.tickets.search({}, 'newest');
++      const byNumber = all.filter((ticket) => String(ticket.id) === number);
++      const byTitle = all.filter((ticket) => ticket.title.toLowerCase().includes(wanted) && !byNumber.includes(ticket));
++      return [...byNumber, ...byTitle].slice(0, FIND_LIMIT);
++    },
++
+     get(id) {
+       return requireTicket(id);
+     },
+diff --git a/server/test/find.api.test.ts b/server/test/find.api.test.ts
+new file mode 100644
+index 0000000..2e89987
+--- /dev/null
++++ b/server/test/find.api.test.ts
+@@ -0,0 +1,33 @@
++import assert from 'node:assert/strict';
++import { after, before, describe, it } from 'node:test';
++import { startApi, type TestApi } from './helpers.ts';
++
++describe('finding a ticket', () => {
++  let api: TestApi;
++  const titles = async (text: string) =>
++    (await api.request('GET', `/api/tickets/find?text=${encodeURIComponent(text)}`)).body.map((ticket: { title: string }) => ticket.title);
++
++  before(async () => {
++    api = await startApi({ seed: true });
++  });
++
++  after(async () => {
++    await api.close();
++  });
++
++  it('looks in the titles only', async () => {
++    assert.deepEqual((await titles('PRINTER')).sort(), ['Move the office printer to the new subnet', 'Printer on the 3rd floor prints blank pages']);
++    assert.deepEqual(await titles('omar@acme.example'), []);
++  });
++
++  it('knows a number, with and without the #', async () => {
++    const twelfth = (await api.request('GET', '/api/tickets/12')).body.title;
++    assert.equal((await titles('12'))[0], twelfth);
++    assert.deepEqual(await titles('#12'), [twelfth]);
++  });
++
++  it('gives six at most, and none for nothing', async () => {
++    assert.equal((await titles('e')).length, 6);
++    assert.deepEqual(await titles('  '), []);
++  });
++});
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..4c38f03 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -45,6 +45,8 @@ export interface ApiClientOptions {
+ export interface ApiClient {
+   readonly userId: string | null;
+   listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
++  /** A few tickets by number (`12`, `#12`) or by words in the title. */
++  findTickets(text: string): Promise<TicketSummary[]>;
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
+@@ -116,6 +118,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+       const params = toSearchParams(query).toString();
+       return request('GET', `/api/tickets${params ? `?${params}` : ''}`);
+     },
++    findTickets: (text) => request('GET', `/api/tickets/find?text=${encodeURIComponent(text)}`),
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..46785aa 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ import { Link } from '../router.tsx';
++import { TicketFinder } from './TicketFinder.tsx';
+ 
+ export function Layout({ children }: { children: ReactNode }) {
+   const api = useApi();
+@@ -21,6 +22,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/team">Team</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
++        <TicketFinder />
+         {me && <span className="me">Signed in as {me.name}</span>}
+       </header>
+       <main>{children}</main>
+diff --git a/web/src/components/TicketFinder.test.tsx b/web/src/components/TicketFinder.test.tsx
+new file mode 100644
+index 0000000..d07b7f0
+--- /dev/null
++++ b/web/src/components/TicketFinder.test.tsx
+@@ -0,0 +1,37 @@
++import { screen, within } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { renderApp, startServer, type TestServer } from '../../../tests/support/harness.tsx';
++
++describe('the ticket finder', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer();
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  it('opens a ticket with the keyboard', async () => {
++    const { user } = renderApp(server, { path: '/team' });
++    await user.type(screen.getByLabelText('Find a ticket'), 'laptop');
++    const list = await screen.findByRole('listbox', { name: 'Tickets found' });
++    const [first] = within(list).getAllByRole('option');
++    const title = first.lastElementChild!.textContent!;
++
++    await user.keyboard('{ArrowDown}{Enter}');
++
++    expect(await screen.findByRole('heading', { level: 1, name: title })).toBeInTheDocument();
++    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
++    expect(screen.getByLabelText('Find a ticket')).toHaveValue('');
++  });
++
++  it('says when nothing matches, and closes on Escape', async () => {
++    const { user } = renderApp(server, { path: '/team' });
++    await user.type(screen.getByLabelText('Find a ticket'), 'zeppelin');
++    expect(await screen.findByText('No tickets match')).toBeInTheDocument();
++    await user.keyboard('{Escape}');
++    expect(screen.queryByText('No tickets match')).not.toBeInTheDocument();
++  });
++});
+diff --git a/web/src/components/TicketFinder.tsx b/web/src/components/TicketFinder.tsx
+new file mode 100644
+index 0000000..f6c92ee
+--- /dev/null
++++ b/web/src/components/TicketFinder.tsx
+@@ -0,0 +1,110 @@
++import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
++import { createPortal } from 'react-dom';
++import type { TicketSummary } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { useAsync } from '../hooks/useAsync.ts';
++import { useRouter } from '../router.tsx';
++
++/** The box in the header that goes to a ticket from any page. */
++export function TicketFinder() {
++  const api = useApi();
++  const { navigate } = useRouter();
++  const listId = useId();
++  const input = useRef<HTMLInputElement>(null);
++  const [text, setText] = useState('');
++  const [open, setOpen] = useState(false);
++  const [active, setActive] = useState(-1);
++  const wanted = text.trim();
++  const found = useAsync(async () => (wanted === '' ? [] : await api.findTickets(wanted)), wanted);
++  // Nothing found yet is not the same as nothing found.
++  const tickets = found.data?.length === 0 && found.status !== 'success' ? undefined : found.data;
++  const showing = open && wanted !== '' && tickets !== undefined;
++
++  function goTo(ticket: TicketSummary) {
++    setText('');
++    setOpen(false);
++    setActive(-1);
++    navigate(`/tickets/${ticket.id}`);
++  }
++
++  function onKeyDown(event: KeyboardEvent) {
++    if (event.key === 'Escape') setOpen(false);
++    if (!showing || tickets.length === 0) return;
++    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
++      event.preventDefault();
++      const next = active + (event.key === 'ArrowDown' ? 1 : -1);
++      setActive(Math.min(Math.max(next, 0), tickets.length - 1));
++    }
++    if (event.key === 'Enter' && tickets[active]) {
++      event.preventDefault();
++      goTo(tickets[active]);
++    }
++  }
++
++  return (
++    <div className="finder">
++      <label>
++        Find a ticket{' '}
++        <input
++          ref={input}
++          type="text"
++          role="combobox"
++          autoComplete="off"
++          aria-expanded={showing}
++          aria-controls={listId}
++          aria-autocomplete="list"
++          aria-activedescendant={showing && active >= 0 ? `${listId}-${active}` : undefined}
++          value={text}
++          onChange={(event) => {
++            setText(event.target.value);
++            setOpen(true);
++            setActive(-1);
++          }}
++          onKeyDown={onKeyDown}
++          onBlur={() => setOpen(false)}
++        />
++      </label>
++      {showing && <FinderList id={listId} anchor={input.current!} tickets={tickets} active={active} onChoose={goTo} />}
++    </div>
++  );
++}
++
++interface FinderListProps {
++  id: string;
++  anchor: HTMLElement;
++  tickets: TicketSummary[];
++  active: number;
++  onChoose(ticket: TicketSummary): void;
++}
++
++/** Drawn over the page, outside the header: the header scrolls sideways in a narrow window and would cut it off. */
++function FinderList({ id, anchor, tickets, active, onChoose }: FinderListProps) {
++  const list = useRef<HTMLDivElement>(null);
++  useLayoutEffect(() => {
++    const box = anchor.getBoundingClientRect();
++    const { style, offsetWidth } = list.current!;
++    style.top = `${box.bottom + window.scrollY + 4}px`;
++    style.left = `${Math.max(8, Math.min(box.left, document.documentElement.clientWidth - offsetWidth - 8)) + window.scrollX}px`;
++  });
++  return createPortal(
++    <div ref={list} className="finder-list">
++      {tickets.length === 0 && <p role="status">No tickets match</p>}
++      <ul id={id} role="listbox" aria-label="Tickets found">
++        {tickets.map((ticket, index) => (
++          <li
++            key={ticket.id}
++            id={`${id}-${index}`}
++            role="option"
++            aria-selected={index === active}
++            // The press would take the focus from the box, which closes the list before the click arrives.
++            onMouseDown={(event) => event.preventDefault()}
++            onClick={() => onChoose(ticket)}
++          >
++            <span className="finder-number">#{ticket.id}</span> <span>{ticket.title}</span>
++          </li>
++        ))}
++      </ul>
++    </div>,
++    document.body,
++  );
++}
+diff --git a/web/src/styles.css b/web/src/styles.css
+index e5a57d6..f6ba8bf 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -77,3 +77,11 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .month { display: flex; flex-direction: column; gap: 0.25rem; max-width: 12rem; margin-bottom: 1rem; }
+ .outbox pre { white-space: pre-wrap; font-family: inherit; }
+ .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
++
++.finder label { white-space: nowrap; }
++.finder-list { position: absolute; z-index: 20; width: min(26rem, calc(100vw - 16px)); box-sizing: border-box; background: #fff; border: 1px solid #c4cad3; border-radius: 6px; box-shadow: 0 8px 24px rgb(29 36 48 / 18%); }
++.finder-list ul { list-style: none; margin: 0; padding: 0; }
++.finder-list p { margin: 0; padding: 0.5rem 0.75rem; }
++.finder-list li { padding: 0.4rem 0.75rem; cursor: pointer; }
++.finder-list li[aria-selected='true'], .finder-list li:hover { background: #e8eefc; }
++.finder-number { color: #5b6472; }

@@ -7,7 +7,8 @@ const app = useApp();
 
 const PHONE = { viewport: { width: 390, height: 640 }, hasTouch: true };
 const cartLink = (page) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Cart/ });
-const toCheckout = (page) => page.getByRole('link', { name: 'Go to checkout' });
+// A link in the untouched shop; the issue calls it a button.
+const toCheckout = (page) => page.getByRole('link', { name: 'Go to checkout' }).or(page.getByRole('button', { name: 'Go to checkout' }));
 const placeOrder = (page) => page.getByRole('button', { name: 'Place order' });
 
 /** Whether a person can see and touch the middle of this element now, without scrolling. */
@@ -43,7 +44,14 @@ async function expectReadable(page, amount) {
   await expect.poll(() => readable(page, amount), { message: `${amount} can be read on the screen` }).toBe(true);
 }
 
-const scrollTo = (page, top) => page.evaluate((y) => window.scrollTo(0, y), top);
+/** Scrolls whatever a person would scroll here: the page, or the part of it that scrolls by itself. */
+const scrollTo = (page, top) =>
+  page.evaluate((y) => {
+    for (const element of document.querySelectorAll('body *')) {
+      if (/auto|scroll/.test(getComputedStyle(element).overflowY)) element.scrollTop = y;
+    }
+    window.scrollTo(0, y);
+  }, top);
 const END = 100_000;
 
 async function shopFor(page, names) {
@@ -94,6 +102,23 @@ test('checkout shows the total and "Place order" wherever it is scrolled', async
   }
 });
 
+test('the bar is there on a screen of 760px', async (t) => {
+  const page = await openCart(t, { ...PHONE, viewport: { width: 760, height: 480 } });
+  for (const [button, what] of [
+    [toCheckout(page), 'Go to checkout'],
+    [placeOrder(page), 'Place order'],
+  ]) {
+    for (const top of [0, END]) {
+      await scrollTo(page, top);
+      await expectOnTop(button, what);
+      await expectReadable(page, TOTAL);
+    }
+    await button.click();
+  }
+  // The second one asks for the name first.
+  await expect(page.getByLabel('Full name')).toBeFocused();
+});
+
 test('the end of both pages can be reached', async (t) => {
   const page = await openCart(t, PHONE);
   const returns = page.getByRole('contentinfo').getByRole('link', { name: 'Returns' });
@@ -128,9 +153,9 @@ test('messages and the bar do not cover each other', async (t) => {
     window.setTimeout = (run, ms, ...args) => later(run, ms >= 2000 ? 600_000 : ms, ...args);
   });
   await shopFor(page, THREE_THINGS);
-  await cartLink(page).press('Enter');
   const messages = page.getByRole('status').getByText(/^Added .* to your cart$/);
-  await expect(messages).toHaveCount(3);
+  await expect(messages.last()).toHaveText(`Added ${THREE_THINGS.at(-1)} to your cart`);
+  await cartLink(page).press('Enter');
   await expectOnTop(toCheckout(page), 'Go to checkout');
   await expectReadable(page, TOTAL);
   for (const message of await messages.all()) await expectOnTop(message, 'the message');
@@ -148,8 +173,9 @@ test('the question before emptying the cart covers the bar', async (t) => {
   const dialog = page.getByRole('dialog', { name: 'Empty your cart?' });
   await expectOnTop(dialog.getByRole('button', { name: 'Empty cart' }), 'the answer');
   // By text: with the question open, the page behind it may be hidden from assistive technology.
-  const behind = page.getByText('Go to checkout', { exact: true });
-  assert.equal(await onTop(behind), false, 'the bar is behind the question');
+  for (const behind of await page.getByText('Go to checkout').all()) {
+    assert.equal(await onTop(behind), false, 'the bar is behind the question');
+  }
   await dialog.getByRole('button', { name: 'Empty cart' }).click();
   await expect(page.getByText('Your cart is empty')).toBeVisible();
 });
@@ -172,29 +198,34 @@ test('an order goes through from the bar, and a mistake shows its field', async 
   await expect(page).toHaveURL(/\/orders\/[^/]+$/);
 });
 
-test('there is one of each button on a phone, and a wider screen is as it was', async (t) => {
-  const phone = await openCart(t, PHONE);
-  await expect(toCheckout(phone)).toHaveCount(1);
-  await toCheckout(phone).click();
-  await expect(placeOrder(phone)).toHaveCount(1);
-
-  const page = await openCart(t, { viewport: { width: 1000, height: 700 } });
+test('there is one of each button on a phone', async (t) => {
+  const page = await openCart(t, PHONE);
   await expect(toCheckout(page)).toHaveCount(1);
-  const [summary, link] = await Promise.all([
-    page.getByRole('region', { name: 'Order summary' }).boundingBox(),
-    toCheckout(page).boundingBox(),
-  ]);
-  const gap = link.y - (summary.y + summary.height);
-  assert.ok(gap > 0 && gap < 60 && Math.abs(link.x - summary.x) < 2, 'the link is under the summary');
+  await toCheckout(page).click();
+  await expect(placeOrder(page)).toHaveCount(1);
+});
+
+/** Whether `below` stands right under `above`, from its left edge to its right one. */
+async function expectUnder(below, above, what) {
+  await expect
+    .poll(async () => {
+      const [upper, lower] = [await above.boundingBox(), await below.boundingBox()];
+      const gap = lower.y - (upper.y + upper.height);
+      const left = Math.abs(lower.x - upper.x);
+      const width = Math.abs(lower.width - upper.width);
+      return gap > 0 && gap < 60 && left < 2 && width < 2 ? 'as it was' : JSON.stringify({ upper, lower });
+    }, { message: what })
+    .toBe('as it was');
+}
+
+test('a wider screen is as it was', async (t) => {
+  const page = await openCart(t, { viewport: { width: 1280, height: 800 } });
+  await expect(toCheckout(page)).toHaveCount(1);
+  await expectUnder(toCheckout(page), page.getByRole('region', { name: 'Order summary' }), 'the link is under the summary, as wide as it');
   await expect(page.getByText(TOTAL, { exact: true }).filter({ visible: true })).toHaveCount(1);
 
   await toCheckout(page).click();
   await expect(placeOrder(page)).toHaveCount(1);
-  const [country, button] = await Promise.all([
-    page.getByLabel('Country').boundingBox(),
-    placeOrder(page).boundingBox(),
-  ]);
-  const below = button.y - (country.y + country.height);
-  assert.ok(below > 0 && below < 60 && Math.abs(button.x - country.x) < 2, 'the button is under the form');
+  await expectUnder(placeOrder(page), page.getByLabel('Country'), 'the button is under the form, as wide as its fields');
   await expect(page.getByText(TOTAL, { exact: true }).filter({ visible: true })).toHaveCount(1);
 });

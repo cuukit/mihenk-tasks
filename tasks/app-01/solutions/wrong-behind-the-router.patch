@@ -25,10 +25,10 @@ index 114f47f..50830cd 100644
    useDocumentTitle('Manage orders');
  
 diff --git a/src/features/products/ProductListPage.tsx b/src/features/products/ProductListPage.tsx
-index 0856ca4..1360130 100644
+index 0856ca4..d454f3c 100644
 --- a/src/features/products/ProductListPage.tsx
 +++ b/src/features/products/ProductListPage.tsx
-@@ -9,14 +9,35 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+@@ -9,18 +9,41 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
  import { pluralize } from '../../utils/strings';
  import { ProductCard } from './ProductCard';
  import { ProductFilters } from './ProductFilters';
@@ -58,11 +58,18 @@ index 0856ca4..1360130 100644
    const api = useApi();
    const [state] = useAsync(() => Promise.all([api.listProducts(), api.listCategories()]), [api]);
 -  const [query, setQuery] = useState<ProductQuery>(defaultQuery);
-+  const [query, setQuery] = useState<ProductQuery>(queryFromAddress);
-   const search = useDebouncedValue(query.search, 200);
-+  useEffect(() => {
-+    window.history.replaceState(window.history.state, '', addressOf(query));
-+  }, [query]);
+-  const search = useDebouncedValue(query.search, 200);
++  const [asked, setQuery] = useState<ProductQuery>(queryFromAddress);
    const { track } = useAnalytics();
    useDocumentTitle('Products');
  
+   const [products, categories] = state.status === 'success' ? state.data : [[], []];
++  const known = categories.length === 0 || categories.some((c) => c.id === asked.category);
++  const query: ProductQuery = known ? asked : { ...asked, category: 'all' };
++  const search = useDebouncedValue(query.search, 200);
++  useEffect(() => {
++    window.history.replaceState(window.history.state, '', addressOf(asked));
++  }, [asked]);
+ 
+   const visible = useMemo(
+     () => sortProducts(filterProducts(products, { search, category: query.category }, categories), query.sort),

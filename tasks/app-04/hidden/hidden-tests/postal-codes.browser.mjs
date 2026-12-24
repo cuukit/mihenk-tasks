@@ -19,10 +19,14 @@ async function openCheckout(t) {
   return page;
 }
 
-async function orderedWith(page, country, typed) {
+const byButton = (page) => placeOrder(page).click();
+const byEnter = (page) => page.getByLabel('Postal code').press('Enter');
+
+/** The customer the order is placed for; `submit` is how the form is sent. */
+async function orderedWith(page, country, typed, submit = byButton) {
   await page.getByLabel('Country').selectOption({ label: country });
   await page.getByLabel('Postal code').fill(typed);
-  await placeOrder(page).click();
+  await submit(page);
   await expect(page).toHaveURL(/\/orders\/[^/]+$/);
   const order = await app.request('GET', `/api/orders/${page.url().split('/').at(-1)}`);
   return order.body.customer;
@@ -45,6 +49,17 @@ for (const [country, code, cases] of [
     }
   });
 }
+
+test('the order gets the official form when Enter in the field sends it', async (t) => {
+  for (const [country, typed, official] of [
+    ['United Kingdom', 'm11ae', 'M1 1AE'],
+    ['Canada', 'k1a0b1', 'K1A 0B1'],
+  ]) {
+    const page = await openCheckout(t);
+    const customer = await orderedWith(page, country, typed, byEnter);
+    assert.equal(customer.postalCode, official, `"${typed}"`);
+  }
+});
 
 test('what is no postal code of that country is refused', async (t) => {
   const page = await openCheckout(t);
