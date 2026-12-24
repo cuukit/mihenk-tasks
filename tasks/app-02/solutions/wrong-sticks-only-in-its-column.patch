@@ -52,13 +52,14 @@ index cd10d44..2d83b19 100644
        <aside>
          <CartSummary totals={totals} showShippingHint={false} />
 diff --git a/src/features/checkout/checkout.css b/src/features/checkout/checkout.css
-index c029ffd..5b09448 100644
+index c029ffd..8f66199 100644
 --- a/src/features/checkout/checkout.css
 +++ b/src/features/checkout/checkout.css
-@@ -6,3 +6,16 @@
+@@ -6,3 +6,17 @@
  @media (max-width: 760px) {
    .checkout-page { grid-template-columns: minmax(0, 1fr); }
  }
++.checkout-form__next { display: contents; }
 +.checkout-form__total { display: none; }
 +@media (max-width: 760px) {
 +  .checkout-form__next {
