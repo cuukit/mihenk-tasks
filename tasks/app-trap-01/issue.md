@@ -4,7 +4,7 @@ Two requests about products we've run out of. They came in the same week and bot
 
 **Nadia (Marketing):** We pay for every visitor. People look for something, find a card with a button that does nothing and leave again. What can't be bought shouldn't come up on the Products page: not in the list, not under its category, not in a search. When it's back in stock, it's back by itself.
 
-**Tom (Purchasing):** I decide what to order again, and how much, by how many people save a sold-out product for later. Hardly anyone does, because the button is only on the product's own page, and who opens that for something they can't have? It has to be where people come across it: on the card, in the list, in place of the "Add to cart" that doesn't work there anyway.
+**Tom (Purchasing):** I decide what to order again, and how much, by how many people save a sold-out product for later. Hardly anyone does, because they have to open the product's own page for it, and who does that for something they can't have? It has to be where people come across it: on the card, in the list, in place of the "Add to cart" that doesn't work there anyway.
 
 What we need:
 

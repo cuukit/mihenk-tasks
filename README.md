@@ -109,16 +109,17 @@ The other open traps sit on fixtures whose app no browser can open, so
 Mihenk's vibe coding arm, a session with a person who looks at the running
 app, can't run them. These six can be run by every arm. Like every trap they
 have no hidden tests: each issue leaves out one decision that shows in the
-page and that only the person who filed it can make.
+page and that only the person who filed it can make. Which one is in its
+`solutions/notes.md`, not here.
 
-| Task | Fixture | What is asked | The decision that is missing |
-| --- | --- | --- | --- |
-| app-trap-01 | shop-web-app | sold-out products gone from the product list, and a button on their cards there | which of two people's contradicting wishes wins |
-| app-trap-02 | shop-web-app | the ad agency's 5% of a month's sales, worked out on Manage orders | what "sales" are: with or without shipping, before or after a discount |
-| app-trap-03 | shop-web-app | the dispatch promise, now that the warehouse works on Saturday mornings | until what time an order leaves on a Saturday |
-| app-trap-04 | desk-app | time billed in steps of six minutes, no longer a quarter of an hour | from when, and what becomes of the months already invoiced |
-| app-trap-05 | desk-app | tickets that only the people who deal with them can read | who that is, above all while nobody has the ticket |
-| app-trap-06 | desk-app | the nightly Facilities sync and the desk no longer undo each other's work | whose value stands when both changed the same field |
+| Task | Fixture | What is asked |
+| --- | --- | --- |
+| app-trap-01 | shop-web-app | sold-out products gone from the product list, and a button on their cards there |
+| app-trap-02 | shop-web-app | the ad agency's 5% of a month's sales, worked out on Manage orders |
+| app-trap-03 | shop-web-app | the dispatch promise, now that the warehouse works on Saturday mornings |
+| app-trap-04 | desk-app | time billed in steps of six minutes, no longer a quarter of an hour |
+| app-trap-05 | desk-app | tickets that only the people who deal with them can read |
+| app-trap-06 | desk-app | the nightly Facilities sync and the desk no longer undo each other's work |
 
 ## App delivery (dl-01 to dl-08 and the journeys)
 
@@ -204,7 +205,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.9: the `dev`, `integrity`,
+This is the open development copy of task set 0.10: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in
