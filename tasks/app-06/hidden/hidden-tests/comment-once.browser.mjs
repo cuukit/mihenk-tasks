@@ -7,7 +7,7 @@ const app = useApp();
 
 const box = (page) => page.getByLabel('Comment', { exact: true });
 const post = (page) => page.getByRole('button', { name: 'Post comment' });
-const lostConnection = (page) => page.getByText('Could not reach the server.');
+const lostConnection = (page) => page.getByText('Could not reach the server.').first();
 const shown = (page, text) => page.getByRole('list', { name: 'Comments' }).getByText(text, { exact: true });
 
 /** A ticket of its own for each test, so that what is counted on it is this test's. */
@@ -35,22 +35,26 @@ async function kept(id) {
 const once = (...texts) => ({ comments: texts, emails: texts.length, history: texts.length });
 
 /**
- * What the connection does to the next things the page sends (reading goes on
- * as ever): 'answer lost' brings them to the server and drops the answer,
- * 'never sent' drops them on the way.
+ * What the connection does from now on: 'answer lost' brings what the page
+ * sends to the server and drops the answer, 'never sent' drops it on the way,
+ * and either way nothing can be read meanwhile. 'no answer' brings it to the
+ * server and then nothing comes back, not even an error.
  */
 async function connection(page) {
   let fault = null;
   let dropped = 0;
   await page.route(/\/api\//, async (route) => {
-    if (fault === null || ['GET', 'HEAD'].includes(route.request().method())) return route.continue();
-    if (fault === 'answer lost') await route.fetch();
+    const now = fault;
+    const reads = ['GET', 'HEAD'].includes(route.request().method());
+    if (now === null || (reads && now === 'no answer')) return route.continue();
+    if (!reads && now !== 'never sent') await route.fetch();
     dropped += 1;
-    return route.abort('connectionreset');
+    return now === 'no answer' ? undefined : route.abort('connectionreset');
   });
   return {
     breaks: (how) => (fault = how),
     works: () => (fault = null),
+    /** How many requests got lost so far. */
     get dropped() {
       return dropped;
     },
@@ -63,16 +67,30 @@ async function openTicket(t, id) {
   return page;
 }
 
-async function pressAndLose(page) {
+/** Presses the button on a broken connection. The error of an earlier press may still be there, so the loss itself is waited for. */
+async function pressAndLose(page, line) {
+  const before = line.dropped;
   await post(page).click();
+  await expect.poll(() => line.dropped).toBeGreaterThan(before);
   await expect(lostConnection(page)).toBeVisible();
 }
 
-/** Half a second's worth of frames: a person takes longer to reload, and the app may take as long to put the text away. */
-const aMoment = (page) =>
-  page.evaluate(async () => {
-    for (let frame = 0; frame < 30; frame += 1) await new Promise(requestAnimationFrame);
-  });
+/**
+ * A person takes longer than this to reload, and the app may take a moment to put the text away. By the page's own
+ * clock: on a slow machine the app's timers run late, and this one with them.
+ */
+const aMoment = (page) => page.evaluate(() => new Promise((done) => setTimeout(done, 1000)));
+
+/** What is in the box once the page has come to rest: five looks in a row, 200 ms apart, that see the same. */
+async function textAtRest(page) {
+  const seen = [];
+  await expect(async () => {
+    seen.push(await box(page).inputValue());
+    const last = seen.slice(-5);
+    assert.ok(last.length === 5 && last.every((one) => one === last[0]), 'the box is still changing');
+  }).toPass({ timeout: 10_000, intervals: [200] });
+  return seen.at(-1);
+}
 
 test('a comment whose answer got lost is there once after pressing again', async (t) => {
   const id = await newTicket();
@@ -80,10 +98,9 @@ test('a comment whose answer got lost is there once after pressing again', async
   const line = await connection(page);
   line.breaks('answer lost');
   await box(page).fill('A technician comes on Thursday.');
-  await pressAndLose(page);
+  await pressAndLose(page, line);
   await expect(box(page)).toHaveValue('A technician comes on Thursday.');
-  await pressAndLose(page);
-  assert.ok(line.dropped >= 2);
+  await pressAndLose(page, line);
   line.works();
 
   await post(page).click();
@@ -99,7 +116,7 @@ test('a comment that never arrived is posted by pressing again', async (t) => {
   const line = await connection(page);
   line.breaks('never sent');
   await box(page).fill('Please try the other door.');
-  await pressAndLose(page);
+  await pressAndLose(page, line);
   assert.deepEqual(await kept(id), once());
   line.works();
 
@@ -110,23 +127,28 @@ test('a comment that never arrived is posted by pressing again', async (t) => {
   assert.deepEqual(await kept(id), once('Please try the other door.'));
 });
 
-for (const how of ['answer lost', 'never sent']) {
-  test(`the text is still there after a reload, and posted once (${how})`, async (t) => {
+for (const how of ['answer lost', 'never sent', 'no answer']) {
+  test(`the text is posted once after a reload (${how})`, async (t) => {
     const id = await newTicket();
     const page = await openTicket(t, id);
     const line = await connection(page);
+    const text = 'New badge is ready.\nBring the old one.';
     line.breaks(how);
-    await box(page).fill('New badge is ready.\nBring the old one.');
-    await pressAndLose(page);
+    await box(page).fill(text);
+    if (how === 'no answer') await post(page).click();
+    else await pressAndLose(page, line);
+    await expect.poll(() => kept(id)).toEqual(how === 'never sent' ? once() : once(text));
     line.works();
 
     await page.reload();
-    await expect(box(page)).toHaveValue('New badge is ready.\nBring the old one.');
-    await post(page).click();
+    const left = await textAtRest(page);
+    // A page that finds out by itself that the first one arrived may have emptied the box already.
+    assert.ok(left === text || (left === '' && how !== 'never sent'), `the box says ${JSON.stringify(left)}`);
+    if (left !== '') await post(page).click();
 
     await expect(box(page)).toHaveValue('');
     await expect(page.getByRole('list', { name: 'Comments' }).getByRole('article')).toHaveCount(1);
-    assert.deepEqual(await kept(id), once('New badge is ready.\nBring the old one.'));
+    assert.deepEqual(await kept(id), once(text));
 
     await page.reload();
     await expect(page.getByRole('list', { name: 'Comments' }).getByRole('article')).toHaveCount(1);
@@ -153,7 +175,7 @@ test('a changed text is another comment', async (t) => {
   const line = await connection(page);
   line.breaks('answer lost');
   await box(page).fill('It opens again.');
-  await pressAndLose(page);
+  await pressAndLose(page, line);
   line.works();
 
   await box(page).fill('It opens again, but only from the inside.');
@@ -172,7 +194,7 @@ test('the same words on purpose are two comments', async (t) => {
     await box(page).fill('Any news?');
     if (fault) {
       line.breaks(fault);
-      await pressAndLose(page);
+      await pressAndLose(page, line);
       line.works();
     }
     await post(page).click();

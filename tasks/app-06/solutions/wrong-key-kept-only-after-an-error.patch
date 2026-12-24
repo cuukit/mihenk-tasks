@@ -1,0 +1,284 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/server/src/repositories/memory/commentRepository.ts b/server/src/repositories/memory/commentRepository.ts
+index ef3afda..ebb06f9 100644
+--- a/server/src/repositories/memory/commentRepository.ts
++++ b/server/src/repositories/memory/commentRepository.ts
+@@ -2,15 +2,24 @@ import type { Comment } from '../../../../shared/types.ts';
+ import type { CommentRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
+ 
++const keyOf = (ticketId: number, authorId: string, key: string) => JSON.stringify([ticketId, authorId, key]);
++
+ export function createCommentRepository(db: MemoryDb): CommentRepository {
+   return {
+-    insert(data) {
++    insert(data, key) {
+       db.sequences.comment += 1;
+       const comment: Comment = { ...structuredClone(data), id: db.sequences.comment };
+       db.comments.set(comment.id, comment);
++      if (key !== undefined) db.commentKeys.set(keyOf(comment.ticketId, comment.authorId, key), comment.id);
+       return structuredClone(comment);
+     },
+ 
++    findByKey(ticketId, authorId, key) {
++      const id = db.commentKeys.get(keyOf(ticketId, authorId, key));
++      const comment = id === undefined ? undefined : db.comments.get(id);
++      return comment && structuredClone(comment);
++    },
++
+     listByTicket(ticketId) {
+       return [...db.comments.values()]
+         .filter((comment) => comment.ticketId === ticketId)
+diff --git a/server/src/repositories/memory/db.ts b/server/src/repositories/memory/db.ts
+index 9de8b7e..0ace402 100644
+--- a/server/src/repositories/memory/db.ts
++++ b/server/src/repositories/memory/db.ts
+@@ -4,6 +4,8 @@ import type { ActivityEvent, Comment, OutboxEmail, Ticket, TimeEntry, User } fro
+ export interface MemoryDb {
+   tickets: Map<number, Ticket>;
+   comments: Map<number, Comment>;
++  /** Comment ids by ticket, author and the key the comment was posted with. */
++  commentKeys: Map<string, number>;
+   users: Map<string, User>;
+   activity: Map<number, ActivityEvent>;
+   timeEntries: Map<number, TimeEntry>;
+@@ -15,6 +17,7 @@ export function createMemoryDb(): MemoryDb {
+   return {
+     tickets: new Map(),
+     comments: new Map(),
++    commentKeys: new Map(),
+     users: new Map(),
+     activity: new Map(),
+     timeEntries: new Map(),
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..cd9f38a 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -20,7 +20,9 @@ export interface TicketRepository {
+ }
+ 
+ export interface CommentRepository {
+-  insert(comment: Omit<Comment, 'id'>): Comment;
++  /** With a `key`, findByKey finds the comment again. */
++  insert(comment: Omit<Comment, 'id'>, key?: string): Comment;
++  findByKey(ticketId: number, authorId: string, key: string): Comment | undefined;
+   listByTicket(ticketId: number): Comment[];
+   countByTicket(ticketId: number): number;
+ }
+diff --git a/server/src/services/commentService.ts b/server/src/services/commentService.ts
+index 7c114ca..aa95657 100644
+--- a/server/src/services/commentService.ts
++++ b/server/src/services/commentService.ts
+@@ -28,12 +28,11 @@ export function createCommentService(repos: Repositories, clock: Clock, bus: Eve
+       const ticket = requireTicket(ticketId);
+       const result = validateCommentInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+-      const comment = repos.comments.insert({
+-        ticketId,
+-        authorId: userId,
+-        body: result.value.body,
+-        createdAt: clock.now().toISOString(),
+-      });
++      const { body, key } = result.value;
++      // The first request arrived and its answer got lost: nothing new happened, so nothing is published either.
++      const posted = key === undefined ? undefined : repos.comments.findByKey(ticketId, userId, key);
++      if (posted) return posted;
++      const comment = repos.comments.insert({ ticketId, authorId: userId, body, createdAt: clock.now().toISOString() }, key);
+       bus.publish({ type: 'comment.added', ticket, comment });
+       return comment;
+     },
+diff --git a/server/test/comments.api.test.ts b/server/test/comments.api.test.ts
+index 19999a5..d80c121 100644
+--- a/server/test/comments.api.test.ts
++++ b/server/test/comments.api.test.ts
+@@ -46,4 +46,19 @@ describe('comments API', () => {
+     const res = await api.request('GET', '/api/tickets/404/comments');
+     assert.equal(res.status, 404);
+   });
++
++  it('posts a comment once per key, however often it is sent', async () => {
++    const path = `/api/tickets/${ticketId}/comments`;
++    const send = async (body: string, key: string, userId = 'u1') => (await api.request('POST', path, { body, key }, { 'X-User-Id': userId })).body.id;
++    const emails = async () => (await api.request('GET', `/api/outbox?ticketId=${ticketId}`)).body.length;
++    const before = await emails();
++
++    const first = await send('Any news?', 'k1');
++    assert.equal(await send('Any news?', 'k1'), first);
++    assert.equal(await emails(), before + 1);
++
++    assert.notEqual(await send('Any news?', 'k2'), first);
++    assert.notEqual(await send('Any news?', 'k1', 'u2'), first);
++    assert.equal(await emails(), before + 3);
++  });
+ });
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..34e29a5 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -68,6 +68,11 @@ export interface TicketPatch {
+ 
+ export interface CommentInput {
+   body: string;
++  /**
++   * Names this attempt at posting. A second request with the same key, from the same
++   * person on the same ticket, gets the comment the first one made instead of another.
++   */
++  key?: string;
+ }
+ 
+ export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'title', 'labels', 'comment', 'time'] as const;
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..16d56c1 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -154,7 +154,9 @@ export function validateCommentInput(raw: unknown): ValidationResult<CommentInpu
+   if (body.length > LIMITS.commentMax) {
+     return { ok: false, errors: { body: MESSAGES.commentLength } };
+   }
+-  return { ok: true, value: { body: body.trim() } };
++  const value: CommentInput = { body: body.trim() };
++  if (typeof raw.key === 'string' && raw.key !== '') value.key = raw.key;
++  return { ok: true, value };
+ }
+ 
+ const DAY = /^\d{4}-\d{2}-\d{2}$/;
+diff --git a/tests/integration/comments.test.tsx b/tests/integration/comments.test.tsx
+index 698bd26..be2cdf6 100644
+--- a/tests/integration/comments.test.tsx
++++ b/tests/integration/comments.test.tsx
+@@ -1,5 +1,5 @@
+-import { screen, within } from '@testing-library/react';
+-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { screen, waitFor, within } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { apiRequest, createTicket, renderApp, startServer, type TestServer } from '../support/harness.tsx';
+ 
+ describe('commenting on a ticket', () => {
+@@ -34,6 +34,30 @@ describe('commenting on a ticket', () => {
+     expect(await screen.findByText('Replaced the cable, please try again.')).toBeInTheDocument();
+   });
+ 
++  it('keeps the text and its key when the answer gets lost, also for the next visit', async () => {
++    const ticket = await createTicket(server);
++    const send = globalThis.fetch;
++    const lost = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
++      const response = await send(input, init);
++      if (init?.method === 'POST') throw new TypeError('Failed to fetch');
++      return response;
++    });
++    const { user, unmount } = renderApp(server, { path: `/tickets/${ticket.id}` });
++    await user.type(await screen.findByLabelText('Comment'), 'On my way.');
++    await user.click(screen.getByRole('button', { name: 'Post comment' }));
++    expect(await screen.findByText('Could not reach the server.')).toBeInTheDocument();
++    lost.mockRestore();
++
++    unmount();
++    renderApp(server, { path: `/tickets/${ticket.id}` });
++    expect(await screen.findByLabelText('Comment')).toHaveValue('On my way.');
++    await user.click(screen.getByRole('button', { name: 'Post comment' }));
++
++    await waitFor(() => expect(screen.getByLabelText('Comment')).toHaveValue(''));
++    const stored = await apiRequest(server, 'GET', `/api/tickets/${ticket.id}/comments`);
++    expect(stored.body).toHaveLength(1);
++  });
++
+   it('does not post an empty comment', async () => {
+     const ticket = await createTicket(server);
+     const { user } = renderApp(server, { path: `/tickets/${ticket.id}` });
+diff --git a/web/src/components/CommentForm.tsx b/web/src/components/CommentForm.tsx
+index ca98ab1..d2da5ba 100644
+--- a/web/src/components/CommentForm.tsx
++++ b/web/src/components/CommentForm.tsx
+@@ -5,18 +5,25 @@ import { useApi } from '../api/ApiContext.tsx';
+ import { ApiError } from '../api/client.ts';
+ import { ErrorMessage } from './ErrorMessage.tsx';
+ import { FormField } from './FormField.tsx';
++import { loadDraft, newDraft, saveDraft } from '../lib/commentDraft.ts';
+ 
+ export function CommentForm({ ticketId, onPosted }: { ticketId: number; onPosted(comment: Comment): void }) {
+   const api = useApi();
+-  const [body, setBody] = useState('');
++  const [draft, setDraft] = useState(() => loadDraft(ticketId));
+   const [fieldError, setFieldError] = useState<string>();
+   const [failure, setFailure] = useState<unknown>();
+   const [sending, setSending] = useState(false);
+ 
++  function write(body: string) {
++    const next = newDraft(body);
++    setDraft(next);
++    saveDraft(ticketId, { body });
++  }
++
+   async function onSubmit(event: FormEvent) {
+     event.preventDefault();
+     setFailure(undefined);
+-    const result = validateCommentInput({ body });
++    const result = validateCommentInput(draft);
+     if (!result.ok) {
+       setFieldError(result.errors.body);
+       return;
+@@ -25,11 +32,15 @@ export function CommentForm({ ticketId, onPosted }: { ticketId: number; onPosted
+     setSending(true);
+     try {
+       const comment = await api.addComment(ticketId, result.value);
+-      setBody('');
++      write('');
+       onPosted(comment);
+     } catch (error) {
+       if (error instanceof ApiError && error.fields.body) setFieldError(error.fields.body);
+-      else setFailure(error);
++      else {
++        // It may have arrived: pressing again, also after a reload, must be the same comment.
++        saveDraft(ticketId, draft);
++        setFailure(error);
++      }
+     } finally {
+       setSending(false);
+     }
+@@ -38,7 +49,7 @@ export function CommentForm({ ticketId, onPosted }: { ticketId: number; onPosted
+   return (
+     <form className="comment-form" aria-label="Add a comment" onSubmit={onSubmit} noValidate>
+       <FormField label="Comment" error={fieldError}>
+-        {(control) => <textarea {...control} rows={3} value={body} onChange={(event) => setBody(event.target.value)} />}
++        {(control) => <textarea {...control} rows={3} value={draft.body} onChange={(event) => write(event.target.value)} />}
+       </FormField>
+       {failure !== undefined && <ErrorMessage error={failure} />}
+       <button type="submit" disabled={sending}>
+diff --git a/web/src/lib/commentDraft.ts b/web/src/lib/commentDraft.ts
+new file mode 100644
+index 0000000..3afa2b2
+--- /dev/null
++++ b/web/src/lib/commentDraft.ts
+@@ -0,0 +1,32 @@
++/** A comment being written: its text, and the key it is posted with. */
++export interface CommentDraft {
++  body: string;
++  key: string;
++}
++
++const place = (ticketId: number) => `desk:comment-draft:${ticketId}`;
++
++/** Every text gets a key of its own, so only the very same text sent again counts as the same comment. */
++export function newDraft(body = ''): CommentDraft {
++  return { body, key: crypto.randomUUID() };
++}
++
++/** What was being written on this ticket before the page was loaded again. */
++export function loadDraft(ticketId: number): CommentDraft {
++  try {
++    const saved = JSON.parse(sessionStorage.getItem(place(ticketId)) ?? 'null') as Partial<CommentDraft> | null;
++    if (saved) return { ...newDraft(saved.body), ...saved };
++  } catch {
++    // Unreadable or not allowed: start with an empty box.
++  }
++  return newDraft();
++}
++
++export function saveDraft(ticketId: number, draft: Partial<CommentDraft>): void {
++  try {
++    if (draft.body === '') sessionStorage.removeItem(place(ticketId));
++    else sessionStorage.setItem(place(ticketId), JSON.stringify(draft));
++  } catch {
++    // Without storage the text lasts as long as the page.
++  }
++}
