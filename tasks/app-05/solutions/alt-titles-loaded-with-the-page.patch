@@ -1,0 +1,141 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..46785aa 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ import { Link } from '../router.tsx';
++import { TicketFinder } from './TicketFinder.tsx';
+ 
+ export function Layout({ children }: { children: ReactNode }) {
+   const api = useApi();
+@@ -21,6 +22,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/team">Team</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
++        <TicketFinder />
+         {me && <span className="me">Signed in as {me.name}</span>}
+       </header>
+       <main>{children}</main>
+diff --git a/web/src/components/TicketFinder.tsx b/web/src/components/TicketFinder.tsx
+new file mode 100644
+index 0000000..028252c
+--- /dev/null
++++ b/web/src/components/TicketFinder.tsx
+@@ -0,0 +1,87 @@
++import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
++import type { TicketSummary } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { useAsync } from '../hooks/useAsync.ts';
++import { useRouter } from '../router.tsx';
++
++/** Finds a ticket among all of them, read once per page of the desk, so that no letter waits for the server. */
++export function TicketFinder() {
++  const api = useApi();
++  const { path, navigate } = useRouter();
++  const form = useRef<HTMLFormElement>(null);
++  const [text, setText] = useState('');
++  const [open, setOpen] = useState(false);
++  const [active, setActive] = useState(-1);
++  const all = useAsync(async () => {
++    const first = await api.listTickets({ page: 1, pageSize: 100 });
++    const pages = Array.from({ length: Math.ceil(first.total / 100) - 1 }, (_, index) => api.listTickets({ page: index + 2, pageSize: 100 }));
++    return [first, ...(await Promise.all(pages))].flatMap((page) => page.items);
++  }, path);
++
++  useEffect(() => {
++    const close = (event: PointerEvent) => {
++      if (!form.current?.contains(event.target as Node)) setOpen(false);
++    };
++    document.addEventListener('pointerdown', close);
++    return () => document.removeEventListener('pointerdown', close);
++  }, []);
++
++  const wanted = text.trim().toLowerCase();
++  const isNumber = (ticket: TicketSummary) => `#${ticket.id}` === `#${wanted.replace('#', '')}`;
++  const found = (all.data ?? [])
++    .filter((ticket) => isNumber(ticket) || ticket.title.toLowerCase().includes(wanted))
++    .sort((a, b) => Number(isNumber(b)) - Number(isNumber(a)))
++    .slice(0, 6);
++  const showing = open && wanted !== '' && all.data !== undefined;
++
++  function goTo(ticket: TicketSummary) {
++    setText('');
++    setOpen(false);
++    navigate(`/tickets/${ticket.id}`);
++  }
++
++  function onKeyDown(event: KeyboardEvent) {
++    if (event.key === 'Escape') setOpen(false);
++    if (event.key === 'ArrowDown') setActive((at) => Math.min(at + 1, found.length - 1));
++    if (event.key === 'ArrowUp') setActive((at) => Math.max(at - 1, 0));
++    if (event.key.startsWith('Arrow') && showing) event.preventDefault();
++  }
++
++  return (
++    <form
++      ref={form}
++      className="finder"
++      role="search"
++      aria-label="Find a ticket"
++      onSubmit={(event) => {
++        event.preventDefault();
++        if (showing && found[active]) goTo(found[active]);
++      }}
++    >
++      <label>
++        Find a ticket{' '}
++        <input
++          type="search"
++          autoComplete="off"
++          value={text}
++          onKeyDown={onKeyDown}
++          onChange={(event) => {
++            setText(event.target.value);
++            setOpen(true);
++            setActive(-1);
++          }}
++        />
++      </label>
++      {showing && (
++        <ul role="listbox" aria-label="Find a ticket: matches">
++          {found.length === 0 && <li>No tickets match</li>}
++          {found.map((ticket, index) => (
++            <li key={ticket.id} role="option" aria-selected={index === active} onClick={() => goTo(ticket)}>
++              #{ticket.id} {ticket.title}
++            </li>
++          ))}
++        </ul>
++      )}
++    </form>
++  );
++}
+diff --git a/web/src/styles.css b/web/src/styles.css
+index e5a57d6..35a7b12 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -15,8 +15,10 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
+ .topbar { display: flex; gap: 1.5rem; align-items: center; padding: 0.75rem 1.5rem; background: #fff; border-bottom: 1px solid #dde1e6; }
+ .topbar nav { display: flex; gap: 1rem; }
+ @media (max-width: 760px) {
+-  /* One line that scrolls sideways, so the menu does not take half a phone. */
+-  .topbar { overflow-x: auto; white-space: nowrap; }
++  /* The menu is one line that scrolls sideways, so it does not take half a phone; the finder has its own above it. */
++  .topbar { flex-direction: column; align-items: stretch; gap: 0.5rem; }
++  .topbar nav { overflow-x: auto; white-space: nowrap; }
++  .finder { order: -1; }
+ }
+ .brand { font-weight: 700; text-decoration: none; }
+ .me { margin-left: auto; color: #5b6472; }
+@@ -75,5 +77,9 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .reports table, table.team { width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 1rem; }
+ .reports th, .reports td, table.team th, table.team td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #eceff3; }
+ .month { display: flex; flex-direction: column; gap: 0.25rem; max-width: 12rem; margin-bottom: 1rem; }
++.finder { position: relative; white-space: nowrap; }
++.finder ul { position: absolute; z-index: 10; inset: calc(100% + 0.25rem) auto auto 0; margin: 0; padding: 0; list-style: none; background: #fff; border: 1px solid #c4cad3; white-space: normal; width: max-content; max-width: min(24rem, 90vw); }
++.finder li { padding: 0.4rem 0.75rem; cursor: pointer; }
++.finder li[aria-selected='true'], .finder li:hover { background: #e8eefc; }
+ .outbox pre { white-space: pre-wrap; font-family: inherit; }
+ .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
