@@ -17,13 +17,20 @@ before(async () => {
 const COLUMNS = ['Name', 'Cost centre', 'Email domains', 'Status'];
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
+/** Nobody said what the cell of a department without domains reads: nothing, a dash or a word are as good. */
+const named = (domains) => (/^(\W*|none|n\/a|no( email)? domains)$/i.test(domains) ? '' : domains);
+
 /** The table's rows by these columns, wherever they stand and whatever other columns there are. */
 async function rows(page) {
   const table = page.getByRole('table');
   const headers = (await table.getByRole('columnheader').allTextContents()).map((text) => text.trim());
   const at = COLUMNS.map((column) => headers.indexOf(column));
   const cells = await table.getByRole('row').evaluateAll((all) => all.map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
-  return cells.slice(1).filter((row) => row.length >= COLUMNS.length).map((row) => at.map((index) => row[index]));
+  return cells
+    .slice(1)
+    .filter((row) => row.length >= COLUMNS.length)
+    .map((row) => at.map((index) => row[index]))
+    .map(([name, costCentre, domains, status]) => [name, costCentre, named(domains ?? 'no such column'), status]);
 }
 const row = async (page, name) => (await rows(page)).find(([first]) => first === name);
 
@@ -96,8 +103,10 @@ test('a department is edited in the same fields', async (t) => {
   await expect(await field(page, 'Name', 'Save')).toHaveValue('Sales');
   await expect(await field(page, 'Email domains', 'Save')).toHaveValue('sales.acme.example, crm.acme.example');
 
-  // the other one, without closing the first
-  await button(page, 'Edit Legal').click();
+  // the other one; a page may want the first one finished before
+  const other = button(page, 'Edit Legal');
+  if (!(await other.click({ trial: true, timeout: 2000 }).then(() => true, () => false))) await button(page, 'Cancel').click();
+  await other.click();
   await expect(await field(page, 'Name', 'Save')).toHaveValue('Legal');
   await expect(await field(page, 'Cost centre', 'Save')).toHaveValue('CC-4200');
   await (await field(page, 'Name', 'Save')).fill('Nobody');

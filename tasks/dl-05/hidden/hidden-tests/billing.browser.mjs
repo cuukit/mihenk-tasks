@@ -40,10 +40,12 @@ async function create(requester) {
 
 const report = async (query) => (await app.request('GET', `/api/reports/departments${query}`)).body;
 const pick = ({ departmentId, name, costCentre, billableMinutes }) => ({ departmentId, name, costCentre, billableMinutes });
-const byDepartment = (page) => page.getByRole('table', { name: 'Billable hours by department' });
+/** The table by its columns: whether its title is a heading, a caption or a label is open. */
+const byDepartment = (page) => page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Department', exact: true }) });
 
 async function rows(page) {
-  const all = await byDepartment(page).getByRole('row').evaluateAll((list) => list.map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
+  // a line with the total in the table's foot would be one more way to show it
+  const all = await byDepartment(page).getByRole('row').evaluateAll((list) => list.filter((row) => !row.closest('tfoot')).map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
   const [header, ...body] = all;
   return body.map((cells) => ['Department', 'Cost centre', 'Billable hours'].map((column) => cells[header.indexOf(column)]));
 }

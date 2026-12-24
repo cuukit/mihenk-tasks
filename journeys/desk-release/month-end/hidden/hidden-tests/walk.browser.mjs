@@ -20,7 +20,8 @@ before(async () => {
 
 const menu = (page, name) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
-const line = (page, name) => page.getByRole('table', { name: 'Billable hours by department' }).getByRole('row', { name: new RegExp(`^${name}`) });
+/** A department's line in the billing, in the table that has the column "Department". */
+const line = (page, name) => page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Department', exact: true }) }).getByRole('row', { name: new RegExp(`^${name}`) });
 
 /** The field with this label in the same form as the button: a page may show the form for adding one and the one for editing at once. */
 async function field(page, label, buttonName) {

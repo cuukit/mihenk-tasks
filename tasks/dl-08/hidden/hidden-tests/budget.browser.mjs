@@ -62,7 +62,10 @@ test('a budget is given, changed and taken away on the page for the departments'
   await (await field(page, 'Cost centre', 'Add department')).fill('CC-4500');
   await (await field(page, BUDGET, 'Add department')).fill('1001');
   await button(page, 'Add department').click();
-  await expect(await field(page, BUDGET, 'Add department')).toHaveAttribute('aria-invalid', 'true');
+  // the app's own message, or the browser's for a field that knows its limits
+  const budget = await field(page, BUDGET, 'Add department');
+  await expect.poll(() => budget.evaluate((input) => input.getAttribute('aria-invalid') === 'true' || !input.validity.valid)).toBe(true);
+  assert.equal(await stored('Purchasing'), undefined);
   await (await field(page, BUDGET, 'Add department')).fill('12');
   await button(page, 'Add department').click();
   await expect(await cell(page, 'Purchasing', 'Monthly budget')).toHaveText('12 h');
@@ -114,7 +117,7 @@ test('the report says who used more than agreed, and by how much', async (t) => 
   const page = await app.open(t, '/reports');
   await page.getByLabel('Month').fill('2025-03');
   await expect(await cell(page, 'Sales', 'Budget')).toContainText('2.00');
-  const line = (name) => page.getByRole('table', { name: 'Billable hours by department' }).getByRole('row', { name: new RegExp(`^${name}`) });
+  const line = (name) => page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Budget', exact: true }) }).getByRole('row', { name: new RegExp(`^${name}`) });
   await expect(line('Sales')).toContainText('Over by 1.25 hours');
   // exactly the budget, less than it, and no budget at all
   await expect(await cell(page, 'Legal', 'Budget')).toHaveText('1.00');

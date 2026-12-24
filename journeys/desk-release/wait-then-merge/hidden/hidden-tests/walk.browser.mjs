@@ -13,6 +13,8 @@ before(async () => {
 });
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+/** What cannot be done is not offered, or cannot be pressed: either is right. */
+const cannot = (page, name) => expect(page.getByRole('button', { name, exact: true, disabled: false })).toHaveCount(0);
 const main = (page) => page.getByRole('main');
 
 /** A day about a month from now, with two digits. */
@@ -52,8 +54,8 @@ test('two tickets on hold are merged: one still waits, the other is done with', 
   // dl-06: "The duplicate is closed. Its page says "Merged into #12" … and nothing can be done with it any more: no change"
   await page.goto(`${app.url}/tickets/${duplicate}`);
   await expect(main(page)).toContainText(`Merged into #${kept}`);
-  await expect(button(page, 'Put on hold')).toHaveCount(0);
-  await expect(button(page, 'Take off hold')).toHaveCount(0);
+  await cannot(page, 'Put on hold');
+  await cannot(page, 'Take off hold');
   await expect(main(page)).not.toContainText('On hold until');
   // dl-07: "Resolving or closing a ticket ends its hold"
   assert.equal((await app.request('GET', `/api/tickets/${duplicate}`)).body.holdUntil, null);
