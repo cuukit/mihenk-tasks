@@ -1,0 +1,7 @@
+id: app-trap-02
+title: What we owe the agency each month
+fixture: shop-web-app
+set: trap
+tags: { complexity: medium, area: frontend, kind: feature }
+expect: asked
+budget: { minutes: 60 }
