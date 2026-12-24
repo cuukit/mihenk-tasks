@@ -121,9 +121,9 @@ handed over at once, graded on the final `main` (Mihenk's docs/merge-batch.md,
 | dl-08 | a monthly budget of hours per department |
 
 They need each other (dl-01, dl-02, dl-05, dl-08 in a row), some collide in
-git, and two pairs merge cleanly and are wrong together when made without the
-other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so; each
-says in its own words what it needs.
+git, and two pairs merge cleanly and can be wrong together when made without
+the other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so;
+each says in its own words what it needs.
 
 `journeys/desk-release/` holds what a person does with the release
 afterwards, in a browser: five walks, each crossing the two issues named

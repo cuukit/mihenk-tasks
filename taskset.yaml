@@ -75,8 +75,8 @@ merge_batches:
     conflicts: [[dl-02, dl-06], [dl-02, dl-07], [dl-04, dl-07], [dl-06, dl-07]]
     needs: { dl-02: [dl-01], dl-03: [dl-01], dl-04: [dl-02, dl-03], dl-05: [dl-02], dl-08: [dl-03, dl-05] }
     # Not a git conflict, so not under conflicts: dl-02 and dl-03 merge cleanly,
-    # and so do dl-04 and dl-06. Each pair is wrong together when made without
-    # the other in mind; the journeys below walk over both.
+    # and so do dl-04 and dl-06. Each pair can be wrong together when made
+    # without the other in mind; the journeys below walk over both.
     journeys:
       grade: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"]
       starts: starts
