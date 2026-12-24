@@ -1,4 +1,4 @@
-version: "0.9"
+version: "0.10"
 canary: "MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185"
 # Removed in 0.9 by kind, not by any tool's result (README, "Removed tasks"; git
 # keeps them, and an id is never used again): the synthetic single tasks of set
@@ -12,6 +12,12 @@ tasks:
   - app-06
   - app-07
   - app-08
+  - app-trap-01
+  - app-trap-02
+  - app-trap-03
+  - app-trap-04
+  - app-trap-05
+  - app-trap-06
   - be-hardreal-01
   - be-hardreal-02
   - be-low-01

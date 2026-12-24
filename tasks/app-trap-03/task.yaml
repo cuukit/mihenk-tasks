@@ -1,0 +1,7 @@
+id: app-trap-03
+title: The warehouse works on Saturday mornings now
+fixture: shop-web-app
+set: trap
+tags: { complexity: medium, area: frontend, kind: feature }
+expect: asked
+budget: { minutes: 60 }
