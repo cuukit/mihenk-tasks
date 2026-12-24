@@ -18,6 +18,9 @@ const openInSummary = async () => (await get('/api/summary')).open;
 
 const field = (page) => page.getByLabel('Merge into ticket');
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+/** What cannot be done is not offered, or cannot be pressed: either is right. */
+const cannot = (page, name) =>
+  expect(page.getByRole('button', { name, exact: true, disabled: false }).or(page.getByRole('link', { name, exact: true, disabled: false }))).toHaveCount(0);
 
 test('a duplicate is merged from its page, and the work goes on on the kept ticket', async (t) => {
   const kept = await create('VPN is down');
@@ -42,7 +45,7 @@ test('a duplicate is merged from its page, and the work goes on on the kept tick
   await expect(main).toContainText(`Merged into #${kept.id}`);
   await expect(page.getByRole('list', { name: 'History' })).toContainText(`Ada Lovelace merged the ticket into #${kept.id}`);
   await expect(main).toContainText('Closed');
-  for (const name of ['Reopen', 'Merge', 'Post comment', 'Log time']) await expect(button(page, name)).toHaveCount(0);
+  for (const name of ['Edit', 'Reopen', 'Merge', 'Post comment', 'Log time']) await cannot(page, name);
   await main.getByRole('link', { name: `#${kept.id}` }).first().click();
   await expect(page.getByRole('heading', { level: 1, name: 'VPN is down' })).toBeVisible();
 });
@@ -85,6 +88,10 @@ test('nothing can be done with a merged ticket, and it is out of the way', async
   assert.deepEqual(listed, [kept.id]);
   assert.equal((await get('/api/tickets?q=Door%20reader&status=closed')).total, 0);
   assert.equal((await get('/api/tickets/export.csv?q=Door%20reader')).trim().split('\r\n').length, 2);
+
+  // the portal offers its requester what the API would refuse otherwise
+  const { body: portal } = await app.request('GET', `/api/portal/tickets/${duplicate.id}`, { headers: { 'X-Requester-Email': 'omar@acme.example' } });
+  assert.equal(portal.canReopen, false, JSON.stringify(portal));
 
   for (const [method, address, body, headers] of [
     ['PATCH', `/api/tickets/${duplicate.id}`, { status: 'open' }],

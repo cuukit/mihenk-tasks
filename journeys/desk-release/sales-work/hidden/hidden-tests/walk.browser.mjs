@@ -82,6 +82,10 @@ test("one department's tickets, with one put on hold, stay the same list everywh
   // dl-04: "it is the number of tickets that list has"
   await menu(page, 'Departments').click();
   await expect(await tickets(page, 'Sales')).toHaveText('2');
+  // dl-03: '"Deactivate Sales" and "Reactivate Sales" work as on the Team page'; dl-04: the number is still "the number of tickets that list has"
+  await button(page, 'Deactivate Sales').click();
+  await expect(page.getByRole('row', { name: /^Sales/ })).toContainText('Inactive');
+  await expect(await tickets(page, 'Sales')).toHaveText('2');
   await (await tickets(page, 'Sales')).click();
   await lists(page, ['Quote template broken', 'CRM rejects phone numbers']);
 });

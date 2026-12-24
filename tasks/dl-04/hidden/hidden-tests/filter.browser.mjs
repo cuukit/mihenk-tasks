@@ -75,10 +75,18 @@ test('a link somebody sent opens the list it names', async (t) => {
 test('the menu opens the whole list again', async (t) => {
   const page = await app.open(t, `/tickets?department=${ids.Sales}`);
   await total(page, 3);
-  await menu(page, 'Tickets').click();
-  await expect(page).toHaveURL(`${app.url}/tickets`);
-  await chosen(page, 'Any department');
-  await total(page, await allTickets());
+  // whatever else the list was narrowed to, from a department's list and from the whole one
+  for (const from of ['Sales', 'Any department']) {
+    await chosen(page, from);
+    await page.getByLabel('Status').selectOption('Resolved');
+    await page.getByLabel('Search', { exact: true }).fill('nobody wrote this');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByText('No tickets match these filters.')).toBeVisible();
+    await menu(page, 'Tickets').click();
+    await expect(page).toHaveURL(`${app.url}/tickets`);
+    await chosen(page, 'Any department');
+    await total(page, await allTickets());
+  }
 });
 
 test('it works together with the other filters and the export', async (t) => {
