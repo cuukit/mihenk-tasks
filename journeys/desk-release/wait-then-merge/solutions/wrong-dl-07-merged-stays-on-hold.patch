@@ -1,0 +1,564 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index df93990..8229e06 100644
+--- a/README.md
++++ b/README.md
+@@ -71,7 +71,7 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+ | `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `departmentId`, `labels` → 201; without `departmentId` the ticket gets the department of the requester's email domain |
+ | `GET /api/tickets/:id` | one ticket |
+-| `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
++| `PATCH /api/tickets/:id` | change any of the create fields, `status`, and `holdUntil` (a day after today, or `null`) |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+ | `POST /api/tickets/:id/comments` | `{ "body": "..." }` as the `X-User-Id` user → 201 |
+ | `POST /api/tickets/:id/merge` | `into`: close it as a duplicate and move its comments and time to that ticket → the ticket that is kept |
+diff --git a/server/src/activity/recorder.ts b/server/src/activity/recorder.ts
+index eea06be..0258d44 100644
+--- a/server/src/activity/recorder.ts
++++ b/server/src/activity/recorder.ts
+@@ -16,6 +16,7 @@ function changes(before: Ticket, after: Ticket): Change[] {
+   if (before.labels.join(',') !== after.labels.join(',')) {
+     result.push({ kind: 'labels', from: before.labels.join(', '), to: after.labels.join(', ') });
+   }
++  if (before.holdUntil !== after.holdUntil) result.push({ kind: 'hold', from: before.holdUntil, to: after.holdUntil });
+   return result;
+ }
+ 
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 4974210..f4a88aa 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -33,7 +33,7 @@ export interface AppOptions {
+ export function createApp(options: AppOptions = {}): RequestListener {
+   const clock = options.clock ?? systemClock;
+   const logger = options.logger ?? consoleLogger;
+-  const repos = createMemoryRepositories();
++  const repos = createMemoryRepositories(clock);
+   seedUsers(repos.db);
+   if (options.seed) seedDemoData(repos, clock);
+ 
+diff --git a/server/src/repositories/memory/index.ts b/server/src/repositories/memory/index.ts
+index 050fbe0..c80aaa6 100644
+--- a/server/src/repositories/memory/index.ts
++++ b/server/src/repositories/memory/index.ts
+@@ -1,3 +1,4 @@
++import type { Clock } from '../../clock.ts';
+ import type { Repositories } from '../types.ts';
+ import { createActivityRepository } from './activityRepository.ts';
+ import { createCommentRepository } from './commentRepository.ts';
+@@ -8,10 +9,10 @@ import { createTicketRepository } from './ticketRepository.ts';
+ import { createTimeEntryRepository } from './timeEntryRepository.ts';
+ import { createUserRepository } from './userRepository.ts';
+ 
+-export function createMemoryRepositories(db: MemoryDb = createMemoryDb()): Repositories & { db: MemoryDb } {
++export function createMemoryRepositories(clock: Clock, db: MemoryDb = createMemoryDb()): Repositories & { db: MemoryDb } {
+   return {
+     db,
+-    tickets: createTicketRepository(db),
++    tickets: createTicketRepository(db, clock),
+     comments: createCommentRepository(db),
+     users: createUserRepository(db),
+     departments: createDepartmentRepository(db),
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 4afde3c..fd32116 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -1,5 +1,7 @@
+-import { NO_DEPARTMENT, UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
++import { NO_DEPARTMENT, ON_HOLD, UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
++import { isOnHold } from '../../../../shared/hold.ts';
+ import type { Ticket, TicketSummary } from '../../../../shared/types.ts';
++import type { Clock } from '../../clock.ts';
+ import type { TicketFilter, TicketRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
+ 
+@@ -14,9 +16,10 @@ const COMPARATORS: Record<SortKey, Comparator> = {
+   sla: (a, b) => a.slaDueAt.localeCompare(b.slaDueAt) || byId(a, b),
+ };
+ 
+-function matches(ticket: Ticket, filter: TicketFilter): boolean {
++function matches(ticket: Ticket, filter: TicketFilter, now: Date): boolean {
+   if (ticket.mergedInto !== null) return false;
+-  if (filter.status && ticket.status !== filter.status) return false;
++  if (isOnHold(ticket, now) !== (filter.status === ON_HOLD)) return false;
++  if (filter.status && filter.status !== ON_HOLD && ticket.status !== filter.status) return false;
+   if (filter.priority && ticket.priority !== filter.priority) return false;
+   if (filter.assignee) {
+     if (filter.assignee === UNASSIGNED) {
+@@ -39,10 +42,15 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+ 
+ function toSummary(ticket: Ticket): TicketSummary {
+   const { description: _description, ...summary } = ticket;
+-  return structuredClone(summary);
++  return summary;
+ }
+ 
+-export function createTicketRepository(db: MemoryDb): TicketRepository {
++export function createTicketRepository(db: MemoryDb, clock: Clock): TicketRepository {
++  /** A hold ends when its day comes, without anybody writing to the ticket. */
++  function read<T extends TicketSummary>(ticket: T): T {
++    return { ...structuredClone(ticket), holdUntil: isOnHold(ticket, clock.now()) ? ticket.holdUntil : null };
++  }
++
+   return {
+     insert(data) {
+       db.sequences.ticket += 1;
+@@ -59,14 +67,15 @@ export function createTicketRepository(db: MemoryDb): TicketRepository {
+ 
+     findById(id) {
+       const ticket = db.tickets.get(id);
+-      return ticket ? structuredClone(ticket) : undefined;
++      return ticket && read(ticket);
+     },
+ 
+     search(filter, sort) {
++      const now = clock.now();
+       return [...db.tickets.values()]
+-        .filter((ticket) => matches(ticket, filter))
++        .filter((ticket) => matches(ticket, filter, now))
+         .sort(COMPARATORS[sort])
+-        .map(toSummary);
++        .map((ticket) => read(toSummary(ticket)));
+     },
+ 
+     labelsInUse() {
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 011d886..edb667c 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,8 +1,9 @@
+-import type { DepartmentFilter, SortKey } from '../../../shared/query.ts';
+-import type { ActivityEvent, Comment, Department, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
++import type { DepartmentFilter, SortKey, StatusFilter } from '../../../shared/query.ts';
++import type { ActivityEvent, Comment, Department, OutboxEmail, Priority, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+-  status?: Status;
++  /** ON_HOLD from shared/query.ts is the only way to the tickets on hold; every other search leaves them out. */
++  status?: StatusFilter;
+   priority?: Priority;
+   /** A user id, or UNASSIGNED from shared/query.ts. */
+   assignee?: string;
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index a3e3579..4503443 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -107,6 +107,7 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       slaDueAt,
+       resolvedAt,
+       mergedInto: null,
++      holdUntil: null,
+     });
+     repos.activity.insert({ ticketId: ticket.id, actorId: null, kind: 'created', from: null, to: null, at: createdAt });
+   }
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index ccffe03..e0664cf 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -1,4 +1,5 @@
+ import type { ParsedTicketQuery } from '../../../shared/query.ts';
++import { isOnHold } from '../../../shared/hold.ts';
+ import { computeSlaDueAt } from '../../../shared/sla.ts';
+ import { STATUS_LABELS, canTransition, isDone } from '../../../shared/status.ts';
+ import type { Page, Ticket, TicketSummary } from '../../../shared/types.ts';
+@@ -84,6 +85,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         slaDueAt: computeSlaDueAt(now, input.priority),
+         resolvedAt: null,
+         mergedInto: null,
++        holdUntil: null,
+       });
+       bus.publish({ type: 'ticket.created', ticket, actorId: actor(actorId) });
+       return ticket;
+@@ -120,6 +122,13 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         if (!isDone(patch.status)) next.resolvedAt = null;
+       }
+ 
++      if (patch.holdUntil !== undefined) next.holdUntil = patch.holdUntil;
++      if (patch.holdUntil) {
++        if (isDone(next.status)) throw new ValidationError({ holdUntil: MESSAGES.holdDone });
++        if (!isOnHold(next, clock.now())) throw new ValidationError({ holdUntil: MESSAGES.holdPast });
++      }
++      if (isDone(next.status)) next.holdUntil = null;
++
+       const saved = repos.tickets.update(next);
+       bus.publish({ type: 'ticket.updated', before: ticket, after: saved, actorId: actor(actorId) });
+       return saved;
+diff --git a/server/test/hold.api.test.ts b/server/test/hold.api.test.ts
+new file mode 100644
+index 0000000..d61faec
+--- /dev/null
++++ b/server/test/hold.api.test.ts
+@@ -0,0 +1,67 @@
++import assert from 'node:assert/strict';
++import { afterEach, beforeEach, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++describe('tickets on hold', () => {
++  let api: TestApi;
++
++  beforeEach(async () => {
++    api = await startApi();
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'Waiting' });
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'Not waiting' });
++  });
++
++  afterEach(async () => {
++    await api.close();
++  });
++
++  const titles = async (query = '') =>
++    (await api.request('GET', `/api/tickets${query}`)).body.items.map((ticket: { title: string }) => ticket.title);
++  const patch = (fields: Record<string, unknown>) => api.request('PATCH', '/api/tickets/1', fields);
++
++  it('are only in the list of tickets on hold', async () => {
++    assert.equal((await api.request('GET', '/api/summary')).body.open, 2);
++    const { body } = await patch({ holdUntil: '2026-03-14' });
++    assert.deepEqual([body.holdUntil, body.status], ['2026-03-14', 'open']);
++    assert.deepEqual(await titles(), ['Not waiting']);
++    assert.deepEqual(await titles('?status=open'), ['Not waiting']);
++    assert.deepEqual(await titles('?status=on_hold'), ['Waiting']);
++    assert.deepEqual(await titles('?status=on_hold&priority=urgent'), []);
++    assert.equal((await api.request('GET', '/api/summary')).body.open, 1);
++    const csv = async (query: string) => (await api.raw('GET', `/api/tickets/export.csv${query}`)).text();
++    assert.doesNotMatch(await csv(''), /,Waiting,/);
++    assert.match(await csv('?status=on_hold'), /,Waiting,/);
++  });
++
++  it('are back when their day comes', async () => {
++    await patch({ holdUntil: '2026-03-11' });
++    api.clock.set('2026-03-10T23:59:59.000Z');
++    assert.deepEqual(await titles(), ['Not waiting']);
++    api.clock.set('2026-03-11T00:00:00.000Z');
++    assert.equal((await titles()).length, 2);
++    assert.deepEqual(await titles('?status=on_hold'), []);
++    assert.equal((await api.request('GET', '/api/tickets/1')).body.holdUntil, null);
++  });
++
++  it('stay on hold until they are taken off, resolved or closed', async () => {
++    await patch({ holdUntil: '2026-03-14' });
++    await patch({ title: 'Still waiting', status: 'in_progress' });
++    await api.request('POST', '/api/tickets/1/comments', { body: 'Any news?' });
++    assert.deepEqual(await titles('?status=on_hold'), ['Still waiting']);
++    assert.equal((await patch({ status: 'resolved' })).body.holdUntil, null);
++    await patch({ status: 'open' });
++    await patch({ holdUntil: '2026-03-14' });
++    assert.equal((await patch({ holdUntil: null })).body.holdUntil, null);
++    const kinds = (await api.request('GET', '/api/tickets/1/activity')).body.filter((e: { kind: string }) => e.kind === 'hold');
++    assert.deepEqual(kinds.map((e: { to: string | null }) => e.to), ['2026-03-14', null, '2026-03-14', null]);
++  });
++
++  it('need a day after today and work that is not done', async () => {
++    for (const holdUntil of ['2026-03-10', '2026-03-01', '2026-02-30', 'soon', '']) {
++      const res = await patch({ holdUntil });
++      assert.deepEqual([holdUntil, res.status, Object.keys(res.body.error.fields)], [holdUntil, 400, ['holdUntil']]);
++    }
++    await patch({ status: 'closed' });
++    assert.equal((await patch({ holdUntil: '2026-03-14' })).status, 400);
++  });
++});
+diff --git a/shared/hold.ts b/shared/hold.ts
+new file mode 100644
+index 0000000..350a962
+--- /dev/null
++++ b/shared/hold.ts
+@@ -0,0 +1,11 @@
++// A ticket on hold waits for a day on which there is something to do about it again.
++
++/** Days are days in UTC, like every time the desk shows. */
++export function dayOf(now: Date): string {
++  return now.toISOString().slice(0, 10);
++}
++
++/** On the chosen day itself the ticket is back. */
++export function isOnHold(ticket: { holdUntil: string | null }, now: Date): boolean {
++  return ticket.holdUntil !== null && dayOf(now) < ticket.holdUntil;
++}
+diff --git a/shared/query.ts b/shared/query.ts
+index 5bcbf08..2d4e64d 100644
+--- a/shared/query.ts
++++ b/shared/query.ts
+@@ -17,8 +17,12 @@ export const UNASSIGNED = 'none';
+ export const NO_DEPARTMENT = 'none';
+ export type DepartmentFilter = number | typeof NO_DEPARTMENT;
+ 
++/** `status` also takes this value, for the tickets that are on hold. They are in no other list. */
++export const ON_HOLD = 'on_hold';
++export type StatusFilter = Status | typeof ON_HOLD;
++
+ export interface TicketQuery {
+-  status?: Status;
++  status?: StatusFilter;
+   priority?: Priority;
+   assignee?: string;
+   department?: DepartmentFilter;
+@@ -58,7 +62,7 @@ export function parseTicketQuery(params: URLSearchParams): ValidationResult<Pars
+ 
+   const status = params.get('status');
+   if (status !== null && status !== '') {
+-    if (STATUSES.includes(status as Status)) query.status = status as Status;
++    if (status === ON_HOLD || STATUSES.includes(status as Status)) query.status = status as StatusFilter;
+     else errors.status = 'Unknown status.';
+   }
+ 
+diff --git a/shared/types.ts b/shared/types.ts
+index 093a7e6..cd98768 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -64,6 +64,8 @@ export interface Ticket {
+   resolvedAt: string | null;
+   /** The ticket this one was a duplicate of. Nothing can be done with a merged ticket any more. */
+   mergedInto: number | null;
++  /** The day it comes back, YYYY-MM-DD; null when it is not on hold. */
++  holdUntil: string | null;
+ }
+ 
+ /** What list endpoints return for a ticket: everything but the description. */
+@@ -97,13 +99,15 @@ export interface TicketPatch {
+   departmentId?: number | null;
+   labels?: string[];
+   status?: Status;
++  /** A day after today, YYYY-MM-DD, or null to take it off hold. */
++  holdUntil?: string | null;
+ }
+ 
+ export interface CommentInput {
+   body: string;
+ }
+ 
+-export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'department', 'title', 'labels', 'comment', 'time', 'merged_into', 'merged_from'] as const;
++export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'department', 'title', 'labels', 'comment', 'time', 'merged_into', 'merged_from', 'hold'] as const;
+ export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+ 
+ /** One line of a ticket's history. `from` and `to` hold the raw values (a status, a user id, minutes). */
+diff --git a/shared/validation.ts b/shared/validation.ts
+index d3e3b96..323cb7e 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -45,6 +45,8 @@ export const MESSAGES = {
+   duration: 'Enter the time spent like 1h 30m, 45m or 2h.',
+   durationRange: 'Time spent must be between 1 minute and 12 hours.',
+   date: 'Enter the date as YYYY-MM-DD.',
++  holdPast: 'Choose a day after today.',
++  holdDone: 'A resolved or closed ticket cannot be put on hold.',
+   noteLength: `Note must be at most ${LIMITS.noteMax} characters.`,
+   active: 'Active must be true or false.',
+   departmentName: `Name must be between ${LIMITS.departmentNameMin} and ${LIMITS.departmentNameMax} characters.`,
+@@ -104,6 +106,10 @@ function checkLabels(value: unknown): string | undefined {
+   return undefined;
+ }
+ 
++function checkHoldUntil(value: unknown): string | undefined {
++  return value === null || (typeof value === 'string' && isDay(value)) ? undefined : MESSAGES.date;
++}
++
+ type Checks = Record<string, (value: unknown) => string | undefined>;
+ 
+ const TICKET_CHECKS: Checks = {
+@@ -150,7 +156,7 @@ export function validateTicketInput(raw: unknown): ValidationResult<TicketInput>
+ 
+ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch> {
+   if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
+-  const errors = run(raw, { ...TICKET_CHECKS, status: checkStatus }, []);
++  const errors = run(raw, { ...TICKET_CHECKS, status: checkStatus, holdUntil: checkHoldUntil }, []);
+   if (Object.keys(errors).length > 0) return { ok: false, errors };
+   const patch: TicketPatch = {};
+   if (raw.title !== undefined) patch.title = (raw.title as string).trim();
+@@ -160,6 +166,7 @@ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch>
+   if (raw.assigneeId !== undefined) patch.assigneeId = raw.assigneeId as string | null;
+   if (raw.departmentId !== undefined) patch.departmentId = raw.departmentId as number | null;
+   if (raw.labels !== undefined) patch.labels = raw.labels as string[];
++  if (raw.holdUntil !== undefined) patch.holdUntil = raw.holdUntil as string | null;
+   if (raw.status !== undefined) patch.status = raw.status as Status;
+   return { ok: true, value: patch };
+ }
+diff --git a/tests/integration/hold.test.tsx b/tests/integration/hold.test.tsx
+new file mode 100644
+index 0000000..4ee7796
+--- /dev/null
++++ b/tests/integration/hold.test.tsx
+@@ -0,0 +1,39 @@
++import { fireEvent, screen } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { createTicket, renderApp, startServer, type TestServer } from '../support/harness.tsx';
++
++describe('putting a ticket on hold', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer({ seed: false });
++    await createTicket(server, { title: 'New dock ordered' });
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  it('hides it from the list until its day, and finds it with the filter', async () => {
++    const { user } = renderApp(server, { path: '/tickets/1' });
++    fireEvent.change(await screen.findByLabelText('Hold until'), { target: { value: '2026-03-14' } });
++    await user.click(screen.getByRole('button', { name: 'Put on hold' }));
++    expect(await screen.findByText('On hold until 14 Mar 2026')).toBeInTheDocument();
++    expect(await screen.findByText(/put the ticket on hold until 14 Mar 2026/)).toBeInTheDocument();
++
++    await user.click(screen.getByRole('link', { name: 'Back to tickets' }));
++    expect(await screen.findByText('No tickets match these filters.')).toBeInTheDocument();
++    await user.selectOptions(screen.getByLabelText('Status'), 'On hold');
++    await user.click(await screen.findByRole('link', { name: 'New dock ordered' }));
++    await user.click(await screen.findByRole('button', { name: 'Take off hold' }));
++    expect(await screen.findByLabelText('Hold until')).toBeInTheDocument();
++  });
++
++  it('refuses today at the field', async () => {
++    const { user } = renderApp(server, { path: '/tickets/1' });
++    fireEvent.change(await screen.findByLabelText('Hold until'), { target: { value: '2026-03-10' } });
++    await user.click(screen.getByRole('button', { name: 'Put on hold' }));
++    await expect.poll(() => screen.getByLabelText('Hold until').getAttribute('aria-invalid')).toBe('true');
++    expect(screen.getByLabelText('Hold until')).toHaveAccessibleDescription(/Choose a day after today/);
++  });
++});
+diff --git a/web/src/components/HoldForm.tsx b/web/src/components/HoldForm.tsx
+new file mode 100644
+index 0000000..3c8aa87
+--- /dev/null
++++ b/web/src/components/HoldForm.tsx
+@@ -0,0 +1,60 @@
++import { useState, type FormEvent } from 'react';
++import type { Ticket } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError } from '../api/client.ts';
++import { formatDay } from '../lib/format.ts';
++import { ErrorMessage } from './ErrorMessage.tsx';
++import { FormField } from './FormField.tsx';
++
++/** Puts an open ticket away until a day, or takes it back before. */
++export function HoldForm({ ticket, onChange }: { ticket: Ticket; onChange(ticket: Ticket): void }) {
++  const api = useApi();
++  const [day, setDay] = useState('');
++  const [fieldError, setFieldError] = useState<string>();
++  const [failure, setFailure] = useState<unknown>();
++  const [saving, setSaving] = useState(false);
++
++  async function save(holdUntil: string | null) {
++    setFieldError(undefined);
++    setFailure(undefined);
++    setSaving(true);
++    try {
++      onChange(await api.updateTicket(ticket.id, { holdUntil }));
++      setDay('');
++    } catch (error) {
++      if (error instanceof ApiError && error.fields.holdUntil) setFieldError(error.fields.holdUntil);
++      else setFailure(error);
++    } finally {
++      setSaving(false);
++    }
++  }
++
++  function onSubmit(event: FormEvent) {
++    event.preventDefault();
++    void save(day);
++  }
++
++  if (ticket.holdUntil !== null) {
++    return (
++      <div className="hold">
++        <p>On hold until {formatDay(ticket.holdUntil)}</p>
++        {failure !== undefined && <ErrorMessage error={failure} />}
++        <button type="button" disabled={saving} onClick={() => save(null)}>
++          Take off hold
++        </button>
++      </div>
++    );
++  }
++
++  return (
++    <form className="hold" aria-label="Put on hold" onSubmit={onSubmit} noValidate>
++      <FormField label="Hold until" hint="On this day the ticket is back in the list" error={fieldError}>
++        {(control) => <input {...control} type="date" value={day} onChange={(event) => setDay(event.target.value)} />}
++      </FormField>
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <button type="submit" disabled={saving}>
++        Put on hold
++      </button>
++    </form>
++  );
++}
+diff --git a/web/src/components/TicketFilters.tsx b/web/src/components/TicketFilters.tsx
+index 369fdc9..bb844d1 100644
+--- a/web/src/components/TicketFilters.tsx
++++ b/web/src/components/TicketFilters.tsx
+@@ -1,8 +1,8 @@
+ import { useState, type FormEvent } from 'react';
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+-import { NO_DEPARTMENT, readDepartment, SORT_KEYS, UNASSIGNED, type SortKey, type TicketQuery } from '../../../shared/query.ts';
++import { NO_DEPARTMENT, ON_HOLD, readDepartment, SORT_KEYS, UNASSIGNED, type SortKey, type StatusFilter, type TicketQuery } from '../../../shared/query.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+-import { PRIORITIES, STATUSES, type Priority, type Status } from '../../../shared/types.ts';
++import { PRIORITIES, STATUSES, type Priority } from '../../../shared/types.ts';
+ import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ 
+@@ -44,7 +44,7 @@ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+         Status
+         <select
+           value={value.status ?? ''}
+-          onChange={(event) => update({ status: (event.target.value || undefined) as Status | undefined })}
++          onChange={(event) => update({ status: (event.target.value || undefined) as StatusFilter | undefined })}
+         >
+           <option value="">Any status</option>
+           {STATUSES.map((status) => (
+@@ -52,6 +52,7 @@ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+               {STATUS_LABELS[status]}
+             </option>
+           ))}
++          <option value={ON_HOLD}>On hold</option>
+         </select>
+       </label>
+ 
+diff --git a/web/src/lib/activity.ts b/web/src/lib/activity.ts
+index b2707fa..f6710e7 100644
+--- a/web/src/lib/activity.ts
++++ b/web/src/lib/activity.ts
+@@ -1,7 +1,7 @@
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import type { ActivityEvent, Department, Priority, Status, User } from '../../../shared/types.ts';
+-import { formatDuration } from './format.ts';
++import { formatDay, formatDuration } from './format.ts';
+ 
+ type Names = Map<string, User>;
+ 
+@@ -36,6 +36,8 @@ export function describeActivity(event: ActivityEvent, users: Names, departments
+       return `merged the ticket into #${event.to}`;
+     case 'merged_from':
+       return `merged #${event.from} into this ticket`;
++    case 'hold':
++      return event.to === null ? 'took the ticket off hold' : `put the ticket on hold until ${formatDay(event.to)}`;
+   }
+ }
+ 
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index 2477e6d..ceb1ec4 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -1,11 +1,12 @@
+ import { useState } from 'react';
+-import { TRANSITIONS } from '../../../shared/status.ts';
++import { isDone, TRANSITIONS } from '../../../shared/status.ts';
+ import type { Status, Ticket } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ActivityList } from '../components/ActivityList.tsx';
+ import { CommentForm } from '../components/CommentForm.tsx';
+ import { CommentList } from '../components/CommentList.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
++import { HoldForm } from '../components/HoldForm.tsx';
+ import { LabelList } from '../components/LabelList.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { MergeForm } from '../components/MergeForm.tsx';
+@@ -95,6 +96,7 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+         </div>
+       )}
+       {failure !== undefined && <ErrorMessage error={failure} />}
++      {!isDone(ticket.status) && <HoldForm ticket={ticket} onChange={onChange} />}
+ 
+       <div className="description">
+         {ticket.description.split('\n').map((line, index) => (

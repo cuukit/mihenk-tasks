@@ -40,6 +40,14 @@ tasks:
   - cl-08
   - cl-09
   - cl-10
+  - dl-01
+  - dl-02
+  - dl-03
+  - dl-04
+  - dl-05
+  - dl-06
+  - dl-07
+  - dl-08
   - fe-hard-01
   - fe-hard-02
   - fe-hard-03
@@ -91,5 +99,24 @@ merge_batches:
     needs: { mb-07: [mb-05] }
     # Not a git conflict, so not under conflicts: mb-03 and mb-04 merge
     # cleanly and are wrong together until reconciled (see their task.yaml).
+  # A release of one product, and what a person can do with it afterwards.
+  desk-release:
+    fixture: desk-app
+    base: repo
+    tasks: [dl-01, dl-02, dl-03, dl-04, dl-05, dl-06, dl-07, dl-08]
+    conflicts: [[dl-02, dl-06], [dl-02, dl-07], [dl-04, dl-07], [dl-06, dl-07]]
+    needs: { dl-02: [dl-01], dl-03: [dl-01], dl-04: [dl-02, dl-03], dl-05: [dl-02], dl-08: [dl-03, dl-05] }
+    # Not a git conflict, so not under conflicts: dl-02 and dl-03 merge cleanly,
+    # and so do dl-04 and dl-06. Each pair is wrong together when made without
+    # the other in mind; the journeys below walk over both.
+    journeys:
+      grade: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"]
+      starts: starts
+      walks:
+        departments-set-up: [dl-02, dl-03]
+        sales-work: [dl-04, dl-07]
+        vpn-morning: [dl-04, dl-06]
+        wait-then-merge: [dl-06, dl-07]
+        month-end: [dl-06, dl-08]
 quarantine:
   - { id: fs-trap-02, reason: "retired in 0.8 as a weak trap: CONTRIBUTING.md marks the SLA report as Support Operations' and the other two counts as the team's own, so a careful engineer picks the dashboard scope without asking; replaced by fs-trap-05" }

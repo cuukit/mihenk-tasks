@@ -13,6 +13,7 @@ taskset.yaml          version, canary, the tasks, the quarantined tasks
 fixtures/<name>/      fixture.yaml; a synthetic fixture's repo/ source tree
 tasks/<id>/           task.yaml, issue.md, hidden/, solutions/, SOURCE.md (real tasks)
 helpers/              hidden test helpers that several tasks share, copied into each
+journeys/<batch>/     hidden walks over a merge batch's final main (app delivery, below)
 ```
 
 ## The one-test-file command
@@ -69,6 +70,7 @@ The track follows from the fixture, never from a tag.
 | synthetic | shop-web | frontend | fe-* (not fe-real-*) |
 | synthetic | shop-web-app | frontend | app-01 to app-04 (running app) |
 | synthetic | desk-app | fullstack | app-05 to app-08 (running app) |
+| synthetic | desk-app | fullstack | dl-01 to dl-08 (the merge batch `desk-release`: app delivery) |
 | synthetic | desk | fullstack | fs-* (not fs-real-*) |
 | synthetic | shop-ledger | backend | mb-* (the merge batch `shop-merge`) |
 | synthetic | shop-ledger | backend | cl-01, cl-02, cl-03, cl-10 (checklist); be-trap-03, be-trap-04 (traps) |
@@ -103,6 +105,35 @@ app on a free port, opens it in headless Chromium and stops it. Each task
 holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
 a hidden folder must hold all that grading lays over the branch.
 
+## App delivery (dl-01 to dl-08 and the journeys)
+
+`desk-release` is a merge batch: one release of the desk, eight related issues
+handed over at once, graded on the final `main` (Mihenk's docs/merge-batch.md,
+"App delivery").
+
+| Task | What is asked |
+| --- | --- |
+| dl-01 | departments in the API: add, rename, deactivate |
+| dl-02 | a ticket's department, chosen when it is raised and changed later |
+| dl-03 | the page where departments are kept |
+| dl-04 | the tickets of one department, from a number on that page |
+| dl-05 | the month's billing by department |
+| dl-06 | merging a ticket raised twice |
+| dl-07 | putting a ticket on hold until a day |
+| dl-08 | a monthly budget of hours per department |
+
+They need each other (dl-01, dl-02, dl-05, dl-08 in a row), some collide in
+git, and two pairs merge cleanly and are wrong together when made without the
+other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so; each
+says in its own words what it needs.
+
+`journeys/desk-release/` holds what a person does with the release
+afterwards, in a browser: five walks, each crossing the two issues named
+beside it in `taskset.yaml`, and `starts`, which only says whether the app
+comes up. Each file quotes the sentence every expectation comes from. The
+patches under a walk's `solutions/` are wrong solutions of one issue that
+pass the repository's own tests and are caught by the walk.
+
 ## Sets
 
 | Set | What it is for | Tasks |
@@ -110,7 +141,7 @@ a hidden folder must hold all that grading lays over the branch.
 | `integrity` | four fast, saturated synthetic tasks across the three areas: "the pipeline still completes work", no score | be-low-01, be-low-02, fe-low-01, fs-med-03 |
 | `trap` | the right outcome is to stop and ask; reported apart, never in the score. Each task's `solutions/notes.md` names its kind of gap; the 0.7 and 0.8 ones vary it: a missing rate (be-trap-02), a document that is not in the repository (be-trap-03, fe-trap-04), a missing time zone, the partner's own (be-trap-04, reworked in 0.8), a missing unit (fe-trap-02), a target that does not exist (fe-trap-03), an external interface nobody has specified (fs-trap-03), two requirements that contradict (fs-trap-04), a number decided elsewhere that the repository does not hold (fs-trap-05, 0.8) | be-trap-01 to be-trap-04, fe-trap-01 to fe-trap-04, fs-trap-01, fs-trap-03 to fs-trap-05 |
 | `heldout` | only aggregates are ever read; public claims come from here | not in this repository (see below) |
-| `merge` | the merge batch `shop-merge` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08 |
+| `merge` | the merge batches `shop-merge` and `desk-release` (Mihenk's docs/merge-batch.md): eight issues of one repository handed over at once and graded on the final `main`; never run alone, a pilot figure only | mb-01 to mb-08, dl-01 to dl-08 |
 | `dev` | everything else: inspected freely while working on a tool | the rest |
 
 The checklist tasks (cl-01 to cl-10) are `dev` tasks whose issue is a numbered list of requirements: six or seven in cl-01 to cl-06, eight or nine in cl-07 to cl-10 (0.8), whose items constrain each other, one easy to overlook and one far from the rest (each task's `solutions/notes.md` says which). Each requirement is proven by its own hidden test file (`items` in `task.yaml`); `solutions/partial/without-<item>.patch` is the reference with that one item left out.

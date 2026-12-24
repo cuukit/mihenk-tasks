@@ -1,0 +1,8 @@
+id: dl-03
+title: A page for the departments
+fixture: desk-app
+set: merge
+tags: { complexity: medium, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 60 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

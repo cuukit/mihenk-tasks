@@ -1,0 +1,543 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 9d8b9de..275a283 100644
+--- a/README.md
++++ b/README.md
+@@ -69,7 +69,7 @@ All bodies are JSON. Errors look like this:
+ | Route | |
+ | --- | --- |
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+-| `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `labels` → 201 |
++| `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `departmentId`, `labels` → 201; without `departmentId` the ticket gets the department of the requester's email domain |
+ | `GET /api/tickets/:id` | one ticket |
+ | `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+diff --git a/server/src/activity/recorder.ts b/server/src/activity/recorder.ts
+index 76e5eee..343d2b1 100644
+--- a/server/src/activity/recorder.ts
++++ b/server/src/activity/recorder.ts
+@@ -9,6 +9,9 @@ function changes(before: Ticket, after: Ticket): Change[] {
+   if (before.status !== after.status) result.push({ kind: 'status', from: before.status, to: after.status });
+   if (before.priority !== after.priority) result.push({ kind: 'priority', from: before.priority, to: after.priority });
+   if (before.assigneeId !== after.assigneeId) result.push({ kind: 'assignee', from: before.assigneeId, to: after.assigneeId });
++  if (before.departmentId !== after.departmentId) {
++    result.push({ kind: 'department', from: before.departmentId?.toString() ?? null, to: after.departmentId?.toString() ?? null });
++  }
+   if (before.title !== after.title) result.push({ kind: 'title', from: before.title, to: after.title });
+   if (before.labels.join(',') !== after.labels.join(',')) {
+     result.push({ kind: 'labels', from: before.labels.join(', '), to: after.labels.join(', ') });
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 2255d10..6bb5c96 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -100,6 +100,7 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+       status: demo.status,
+       priority: demo.priority,
+       assigneeId: demo.assigneeId,
++      departmentId: null,
+       labels: demo.labels,
+       createdAt,
+       updatedAt: resolvedAt ?? createdAt,
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..d56d113 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -31,6 +31,21 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+     if (!user.active) throw new ValidationError({ assigneeId: MESSAGES.assigneeInactive });
+   }
+ 
++  /** A ticket keeps the department it has when that one becomes inactive; it cannot be given an inactive one. */
++  function checkDepartment(departmentId: number | null | undefined, current: number | null): void {
++    if (departmentId === undefined || departmentId === null || departmentId === current) return;
++    const department = repos.departments.findById(departmentId);
++    if (!department) throw new ValidationError({ departmentId: MESSAGES.departmentUnknown });
++    if (!department.active) throw new ValidationError({ departmentId: MESSAGES.departmentInactive });
++  }
++
++  /** The department that writes from the address's domain. */
++  function departmentOf(requester: string): number | null {
++    const domain = requester.slice(requester.lastIndexOf('@') + 1).toLowerCase();
++    const department = repos.departments.list().find(({ active, domains }) => active && domains.includes(domain));
++    return department?.id ?? null;
++  }
++
+   /** Only known users are recorded as the actor; anything else is anonymous. */
+   function actor(actorId: string | null | undefined): string | null {
+     return actorId && repos.users.findById(actorId) ? actorId : null;
+@@ -51,6 +66,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       if (!result.ok) throw new ValidationError(result.errors);
+       const input = result.value;
+       checkAssignee(input.assigneeId);
++      checkDepartment(input.departmentId, null);
+ 
+       const now = clock.now().toISOString();
+       const ticket = repos.tickets.insert({
+@@ -59,6 +75,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         requester: input.requester,
+         priority: input.priority,
+         assigneeId: input.assigneeId ?? null,
++        departmentId: input.departmentId === undefined ? departmentOf(input.requester) : input.departmentId,
+         labels: normalizeLabels(input.labels ?? []),
+         status: 'open',
+         createdAt: now,
+@@ -76,6 +93,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       const patch = result.value;
+       const ticket = requireTicket(id);
+       checkAssignee(patch.assigneeId);
++      checkDepartment(patch.departmentId, ticket.departmentId);
+ 
+       const now = clock.now().toISOString();
+       const next: Ticket = { ...ticket, updatedAt: now };
+@@ -85,6 +103,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       // The SLA target stays as it was set at creation (CONTRIBUTING.md, "SLA rules").
+       if (patch.priority !== undefined) next.priority = patch.priority;
+       if (patch.assigneeId !== undefined) next.assigneeId = patch.assigneeId;
++      if (patch.departmentId !== undefined) next.departmentId = patch.departmentId;
+       if (patch.labels !== undefined) next.labels = normalizeLabels(patch.labels);
+ 
+       if (patch.status !== undefined && patch.status !== ticket.status) {
+diff --git a/shared/types.ts b/shared/types.ts
+index f4da3f7..09f594a 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -47,6 +47,8 @@ export interface Ticket {
+   status: Status;
+   priority: Priority;
+   assigneeId: string | null;
++  /** The department that is billed for it. */
++  departmentId: number | null;
+   labels: string[];
+   createdAt: string;
+   updatedAt: string;
+@@ -73,6 +75,8 @@ export interface TicketInput {
+   requester: string;
+   priority: Priority;
+   assigneeId?: string | null;
++  /** Left out: the department of the requester's address, if there is one. */
++  departmentId?: number | null;
+   labels?: string[];
+ }
+ 
+@@ -82,6 +86,7 @@ export interface TicketPatch {
+   requester?: string;
+   priority?: Priority;
+   assigneeId?: string | null;
++  departmentId?: number | null;
+   labels?: string[];
+   status?: Status;
+ }
+@@ -90,7 +95,7 @@ export interface CommentInput {
+   body: string;
+ }
+ 
+-export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'title', 'labels', 'comment', 'time'] as const;
++export const ACTIVITY_KINDS = ['created', 'status', 'priority', 'assignee', 'department', 'title', 'labels', 'comment', 'time'] as const;
+ export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+ 
+ /** One line of a ticket's history. `from` and `to` hold the raw values (a status, a user id, minutes). */
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 8fa8938..bea0c08 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -31,6 +31,9 @@ export const MESSAGES = {
+   assignee: 'Assignee must be a user id or null.',
+   assigneeUnknown: 'Unknown user.',
+   assigneeInactive: 'This person is no longer active and cannot be given tickets.',
++  department: 'Department must be a department id or null.',
++  departmentUnknown: 'Unknown department.',
++  departmentInactive: 'This department is no longer active and cannot be given tickets.',
+   labels: 'Labels must be a list of strings.',
+   labelsCount: `A ticket can have at most ${LIMITS.labelsMax} labels.`,
+   commentRequired: 'Comment cannot be empty.',
+@@ -85,6 +88,10 @@ function checkAssignee(value: unknown): string | undefined {
+   return MESSAGES.assignee;
+ }
+ 
++function checkDepartment(value: unknown): string | undefined {
++  return value === null || Number.isInteger(value) ? undefined : MESSAGES.department;
++}
++
+ function checkLabels(value: unknown): string | undefined {
+   if (!Array.isArray(value) || value.some((label) => typeof label !== 'string')) {
+     return MESSAGES.labels;
+@@ -101,6 +108,7 @@ const TICKET_CHECKS: Checks = {
+   requester: checkRequester,
+   priority: checkPriority,
+   assigneeId: checkAssignee,
++  departmentId: checkDepartment,
+   labels: checkLabels,
+ };
+ 
+@@ -124,17 +132,16 @@ export function validateTicketInput(raw: unknown): ValidationResult<TicketInput>
+   if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
+   const errors = run(raw, TICKET_CHECKS, ['title', 'description', 'requester', 'priority']);
+   if (Object.keys(errors).length > 0) return { ok: false, errors };
+-  return {
+-    ok: true,
+-    value: {
+-      title: (raw.title as string).trim(),
+-      description: raw.description as string,
+-      requester: (raw.requester as string).trim(),
+-      priority: raw.priority as Priority,
+-      assigneeId: (raw.assigneeId as string | null | undefined) ?? null,
+-      labels: (raw.labels as string[] | undefined) ?? [],
+-    },
++  const value: TicketInput = {
++    title: (raw.title as string).trim(),
++    description: raw.description as string,
++    requester: (raw.requester as string).trim(),
++    priority: raw.priority as Priority,
++    assigneeId: (raw.assigneeId as string | null | undefined) ?? null,
++    labels: (raw.labels as string[] | undefined) ?? [],
+   };
++  if (raw.departmentId !== undefined) value.departmentId = raw.departmentId as number | null;
++  return { ok: true, value };
+ }
+ 
+ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch> {
+@@ -147,6 +154,7 @@ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch>
+   if (raw.requester !== undefined) patch.requester = (raw.requester as string).trim();
+   if (raw.priority !== undefined) patch.priority = raw.priority as Priority;
+   if (raw.assigneeId !== undefined) patch.assigneeId = raw.assigneeId as string | null;
++  if (raw.departmentId !== undefined) patch.departmentId = raw.departmentId as number | null;
+   if (raw.labels !== undefined) patch.labels = raw.labels as string[];
+   if (raw.status !== undefined) patch.status = raw.status as Status;
+   return { ok: true, value: patch };
+diff --git a/tests/integration/departments.test.tsx b/tests/integration/departments.test.tsx
+new file mode 100644
+index 0000000..47c06fd
+--- /dev/null
++++ b/tests/integration/departments.test.tsx
+@@ -0,0 +1,44 @@
++import { screen, within } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { apiRequest, createTicket, renderApp, startServer, type TestServer } from '../support/harness.tsx';
++
++describe('the department of a ticket', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer({ seed: false });
++    await apiRequest(server, 'POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] });
++    await apiRequest(server, 'POST', '/api/departments', { name: 'Marketing', costCentre: 'CC-4300' });
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  it('comes from the address of the requester, unless it is given', async () => {
++    expect((await createTicket(server, { requester: 'kim@Sales.acme.example' })).departmentId).toBe(1);
++    expect((await createTicket(server, { requester: 'kim@acme.example' })).departmentId).toBeNull();
++    expect((await createTicket(server, { requester: 'kim@sales.acme.example', departmentId: null })).departmentId).toBeNull();
++    expect((await createTicket(server, { requester: 'kim@sales.acme.example', departmentId: 2 })).departmentId).toBe(2);
++    await apiRequest(server, 'PATCH', '/api/departments/1', { active: false });
++    expect((await createTicket(server, { requester: 'kim@sales.acme.example' })).departmentId).toBeNull();
++    const refused = await apiRequest(server, 'PATCH', '/api/tickets/2', { departmentId: 1 });
++    expect(refused.body.error.fields).toHaveProperty('departmentId');
++  });
++
++  it('is chosen in the form and named in the history', async () => {
++    const { user } = renderApp(server, { path: '/tickets/new' });
++    await user.type(await screen.findByLabelText('Title'), 'Badge reader dead');
++    await user.type(screen.getByLabelText('Description'), 'Front door.');
++    await user.type(screen.getByLabelText('Requester email'), 'olga@sales.acme.example');
++    expect(screen.getByLabelText('Department')).toHaveDisplayValue("By the requester's address");
++    await user.click(screen.getByRole('button', { name: 'Create ticket' }));
++    expect(await screen.findByText('Sales', { selector: 'dd' })).toBeInTheDocument();
++
++    await user.click(screen.getByRole('link', { name: 'Edit' }));
++    await user.selectOptions(await screen.findByLabelText('Department'), 'Marketing');
++    await user.click(screen.getByRole('button', { name: 'Save changes' }));
++    expect(await screen.findByText('Marketing', { selector: 'dd' })).toBeInTheDocument();
++    expect(await within(await screen.findByRole('list', { name: 'History' })).findByText(/moved the ticket to Marketing/)).toBeInTheDocument();
++  });
++});
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 1d2cdf0..4cc5a47 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -2,6 +2,7 @@ import { ApiProvider } from './api/ApiContext.tsx';
+ import type { ApiClient } from './api/client.ts';
+ import { Layout } from './components/Layout.tsx';
+ import { ClockProvider, type Now } from './hooks/useClock.tsx';
++import { DepartmentsProvider } from './hooks/useDepartments.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
+@@ -50,11 +51,13 @@ export function App({ client, initialPath = '/tickets', clock = systemNow, syncW
+     <ApiProvider client={client}>
+       <ClockProvider value={clock}>
+         <UsersProvider>
+-          <RouterProvider initialPath={initialPath} syncWithBrowser={syncWithBrowser}>
+-            <Layout>
+-              <Routes />
+-            </Layout>
+-          </RouterProvider>
++          <DepartmentsProvider>
++            <RouterProvider initialPath={initialPath} syncWithBrowser={syncWithBrowser}>
++              <Layout>
++                <Routes />
++              </Layout>
++            </RouterProvider>
++          </DepartmentsProvider>
+         </UsersProvider>
+       </ClockProvider>
+     </ApiProvider>
+diff --git a/web/src/components/ActivityList.tsx b/web/src/components/ActivityList.tsx
+index 01cab91..174c6d3 100644
+--- a/web/src/components/ActivityList.tsx
++++ b/web/src/components/ActivityList.tsx
+@@ -1,17 +1,19 @@
+ import type { ActivityEvent } from '../../../shared/types.ts';
++import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ import { actorName, describeActivity } from '../lib/activity.ts';
+ import { formatAgo, formatDateTime } from '../lib/format.ts';
+ 
+ export function ActivityList({ events }: { events: ActivityEvent[] }) {
+   const { byId } = useUsers();
++  const departments = useDepartments();
+   if (events.length === 0) return <p className="empty">No history yet.</p>;
+   const now = new Date();
+   return (
+     <ol className="activity" aria-label="History">
+       {events.map((event) => (
+         <li key={event.id}>
+-          <strong>{actorName(event, byId)}</strong> {describeActivity(event, byId)}{' '}
++          <strong>{actorName(event, byId)}</strong> {describeActivity(event, byId, departments.byId)}{' '}
+           <time dateTime={event.at} title={formatDateTime(event.at)}>
+             {formatAgo(event.at, now)}
+           </time>
+diff --git a/web/src/components/DepartmentSelect.tsx b/web/src/components/DepartmentSelect.tsx
+new file mode 100644
+index 0000000..5a3119f
+--- /dev/null
++++ b/web/src/components/DepartmentSelect.tsx
+@@ -0,0 +1,41 @@
++import { useEffect } from 'react';
++import type { ControlProps } from './FormField.tsx';
++import { useDepartments } from '../hooks/useDepartments.tsx';
++import { BY_ADDRESS, type DepartmentChoice } from '../lib/ticketFormValues.ts';
++
++interface DepartmentSelectProps extends ControlProps {
++  /** What the ticket has now, or BY_ADDRESS for a new one, which may leave the choice to the server. */
++  initial: DepartmentChoice;
++  value: DepartmentChoice;
++  onChange(value: DepartmentChoice): void;
++}
++
++const NONE = 'none';
++
++/** Offers the departments that can be given tickets now. */
++export function DepartmentSelect({ initial, value, onChange, ...control }: DepartmentSelectProps) {
++  const { departments, loaded } = useDepartments();
++  const active = departments.filter((department) => department.active);
++
++  // Keep the value one of the options, so what gets saved is what the select shows.
++  useEffect(() => {
++    if (loaded && typeof value === 'number' && !active.some((department) => department.id === value)) onChange(null);
++  }, [loaded, value, active, onChange]);
++
++  function choose(chosen: string) {
++    if (chosen === BY_ADDRESS) onChange(BY_ADDRESS);
++    else onChange(chosen === NONE ? null : Number(chosen));
++  }
++
++  return (
++    <select {...control} value={value ?? NONE} onChange={(event) => choose(event.target.value)}>
++      {initial === BY_ADDRESS && <option value={BY_ADDRESS}>By the requester's address</option>}
++      <option value={NONE}>No department</option>
++      {active.map((department) => (
++        <option key={department.id} value={department.id}>
++          {department.name}
++        </option>
++      ))}
++    </select>
++  );
++}
+diff --git a/web/src/components/TicketForm.tsx b/web/src/components/TicketForm.tsx
+index 11b293c..0fe6078 100644
+--- a/web/src/components/TicketForm.tsx
++++ b/web/src/components/TicketForm.tsx
+@@ -5,6 +5,7 @@ import { validateTicketInput, type FieldErrors } from '../../../shared/validatio
+ import { ApiError } from '../api/client.ts';
+ import { toTicketInput, type TicketFormValues } from '../lib/ticketFormValues.ts';
+ import { AssigneeSelect } from './AssigneeSelect.tsx';
++import { DepartmentSelect } from './DepartmentSelect.tsx';
+ import { errorText } from './ErrorMessage.tsx';
+ import { FormField } from './FormField.tsx';
+ 
+@@ -105,6 +106,17 @@ export function TicketForm({ initialValues, submitLabel, onSubmit, onCancel }: T
+         )}
+       </FormField>
+ 
++      <FormField label="Department" error={errors.departmentId}>
++        {(control) => (
++          <DepartmentSelect
++            {...control}
++            initial={initialValues.departmentId}
++            value={values.departmentId}
++            onChange={(value) => set('departmentId', value)}
++          />
++        )}
++      </FormField>
++
+       <FormField label="Labels" hint="Separate labels with commas, for example: vpn, hardware">
+         {(control) => <input {...control} value={values.labels} onChange={(event) => set('labels', event.target.value)} />}
+       </FormField>
+diff --git a/web/src/hooks/useDepartments.tsx b/web/src/hooks/useDepartments.tsx
+new file mode 100644
+index 0000000..543a89f
+--- /dev/null
++++ b/web/src/hooks/useDepartments.tsx
+@@ -0,0 +1,43 @@
++import { createContext, useContext, useMemo, type ReactNode } from 'react';
++import type { Department } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { useAsync } from './useAsync.ts';
++
++interface DepartmentsValue {
++  /** All of them by name, including the inactive ones: old tickets still name them. */
++  departments: Department[];
++  byId: Map<number, Department>;
++  loaded: boolean;
++  error: Error | undefined;
++  /** Call it after changing a department, so that every page shows the change. */
++  reload(): void;
++}
++
++const DepartmentsContext = createContext<DepartmentsValue>({
++  departments: [],
++  byId: new Map(),
++  loaded: false,
++  error: undefined,
++  reload: () => {},
++});
++
++/** Loads the departments once for every page that shows or picks them. */
++export function DepartmentsProvider({ children }: { children: ReactNode }) {
++  const api = useApi();
++  const { data, error, reload } = useAsync(() => api.listDepartments(), 'departments');
++  const value = useMemo<DepartmentsValue>(() => {
++    const departments = data ?? [];
++    return {
++      departments,
++      byId: new Map(departments.map((department) => [department.id, department])),
++      loaded: data !== undefined,
++      error,
++      reload,
++    };
++  }, [data, error, reload]);
++  return <DepartmentsContext.Provider value={value}>{children}</DepartmentsContext.Provider>;
++}
++
++export function useDepartments(): DepartmentsValue {
++  return useContext(DepartmentsContext);
++}
+diff --git a/web/src/lib/activity.ts b/web/src/lib/activity.ts
+index b4cdefd..a924c68 100644
+--- a/web/src/lib/activity.ts
++++ b/web/src/lib/activity.ts
+@@ -1,6 +1,6 @@
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+-import type { ActivityEvent, Priority, Status, User } from '../../../shared/types.ts';
++import type { ActivityEvent, Department, Priority, Status, User } from '../../../shared/types.ts';
+ import { formatDuration } from './format.ts';
+ 
+ type Names = Map<string, User>;
+@@ -11,7 +11,7 @@ function name(id: string | null, users: Names): string {
+ }
+ 
+ /** The sentence after the actor's name: "changed the status from Open to Resolved". */
+-export function describeActivity(event: ActivityEvent, users: Names): string {
++export function describeActivity(event: ActivityEvent, users: Names, departments: Map<number, Department> = new Map()): string {
+   switch (event.kind) {
+     case 'created':
+       return 'created the ticket';
+@@ -21,6 +21,9 @@ export function describeActivity(event: ActivityEvent, users: Names): string {
+       return `changed the priority from ${PRIORITY_LABELS[event.from as Priority]} to ${PRIORITY_LABELS[event.to as Priority]}`;
+     case 'assignee':
+       return event.to === null ? 'unassigned the ticket' : `assigned the ticket to ${name(event.to, users)}`;
++    case 'department':
++      if (event.to === null) return 'took the ticket out of its department';
++      return `moved the ticket to ${departments.get(Number(event.to))?.name ?? 'another department'}`;
+     case 'title':
+       return `renamed the ticket to "${event.to}"`;
+     case 'labels':
+diff --git a/web/src/lib/ticketFormValues.ts b/web/src/lib/ticketFormValues.ts
+index 45db581..bd08004 100644
+--- a/web/src/lib/ticketFormValues.ts
++++ b/web/src/lib/ticketFormValues.ts
+@@ -1,5 +1,9 @@
+ import type { Priority, Ticket, TicketInput } from '../../../shared/types.ts';
+ 
++/** Leaves it to the server to find the department by the requester's address. */
++export const BY_ADDRESS = 'by-address';
++export type DepartmentChoice = number | null | typeof BY_ADDRESS;
++
+ /** What the ticket form edits: plain strings where the inputs are text. */
+ export interface TicketFormValues {
+   title: string;
+@@ -7,12 +11,13 @@ export interface TicketFormValues {
+   requester: string;
+   priority: Priority;
+   assigneeId: string | null;
++  departmentId: DepartmentChoice;
+   /** Comma-separated, as typed. */
+   labels: string;
+ }
+ 
+ export function emptyFormValues(): TicketFormValues {
+-  return { title: '', description: '', requester: '', priority: 'normal', assigneeId: null, labels: '' };
++  return { title: '', description: '', requester: '', priority: 'normal', assigneeId: null, departmentId: BY_ADDRESS, labels: '' };
+ }
+ 
+ export function formValuesFromTicket(ticket: Ticket): TicketFormValues {
+@@ -22,6 +27,7 @@ export function formValuesFromTicket(ticket: Ticket): TicketFormValues {
+     requester: ticket.requester,
+     priority: ticket.priority,
+     assigneeId: ticket.assigneeId,
++    departmentId: ticket.departmentId,
+     labels: ticket.labels.join(', '),
+   };
+ }
+@@ -40,6 +46,7 @@ export function toTicketInput(values: TicketFormValues): TicketInput {
+     requester: values.requester,
+     priority: values.priority,
+     assigneeId: values.assigneeId,
++    ...(values.departmentId === BY_ADDRESS ? {} : { departmentId: values.departmentId }),
+     labels: parseLabels(values.labels),
+   };
+ }
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index c322720..e6dee3b 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -13,6 +13,7 @@ import { SlaIndicator } from '../components/SlaIndicator.tsx';
+ import { StatusBadge } from '../components/StatusBadge.tsx';
+ import { TimeLog } from '../components/TimeLog.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+@@ -27,6 +28,8 @@ const ACTION_LABELS: Record<Status, string> = {
+ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket: Ticket): void }) {
+   const api = useApi();
+   const assignee = useUserName(ticket.assigneeId);
++  const departments = useDepartments();
++  const department = ticket.departmentId === null ? 'None' : departments.byId.get(ticket.departmentId)?.name;
+   const [failure, setFailure] = useState<unknown>();
+ 
+   async function move(status: Status) {
+@@ -62,6 +65,8 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+         <dd>
+           {ticket.requester} (<Link to={`/tickets/${ticket.id}/requester-view`}>what they see</Link>)
+         </dd>
++        <dt>Department</dt>
++        <dd>{department}</dd>
+         <dt>SLA</dt>
+         <dd>
+           <SlaIndicator ticket={ticket} />

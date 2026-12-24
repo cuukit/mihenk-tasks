@@ -1,0 +1,365 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 8229e06..3e2e2bd 100644
+--- a/README.md
++++ b/README.md
+@@ -83,7 +83,7 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/users` | the team, including people who left (`active: false`) |
+ | `PATCH /api/users/:id` | `{ "active": false }` when someone leaves |
+ | `GET /api/departments` | the departments by name, including inactive ones (`active: false`), each with its `ticketCount` |
+-| `POST /api/departments` | create: `name`, `costCentre` (`CC-4100`), optional `domains` → 201 |
++| `POST /api/departments` | create: `name`, `costCentre` (`CC-4100`), optional `domains`, `monthlyHours` → 201 |
+ | `PATCH /api/departments/:id` | change any of the create fields, and `active` |
+ | `GET /api/labels` | labels in use, sorted |
+ | `GET /api/summary` | the dashboard's counts of tickets that are not done |
+diff --git a/server/src/reports/departmentReport.ts b/server/src/reports/departmentReport.ts
+index 57a05c2..6242787 100644
+--- a/server/src/reports/departmentReport.ts
++++ b/server/src/reports/departmentReport.ts
+@@ -23,6 +23,7 @@ export function buildDepartmentReport(db: MemoryDb, month: string): DepartmentBi
+       name: department?.name ?? 'No department',
+       costCentre: department?.costCentre ?? '',
+       billableMinutes: billableMinutes(entries),
++      budgetMinutes: department?.monthlyHours == null ? null : department.monthlyHours * 60,
+     });
+   }
+   // By name, and what belongs to no department after them.
+diff --git a/server/src/services/departmentService.ts b/server/src/services/departmentService.ts
+index a00771e..e591f69 100644
+--- a/server/src/services/departmentService.ts
++++ b/server/src/services/departmentService.ts
+@@ -35,7 +35,8 @@ export function createDepartmentService(repos: Repositories): DepartmentService
+     create(raw) {
+       const result = validateDepartmentInput(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+-      const department = { ...result.value, domains: result.value.domains ?? [], active: true };
++      const { domains = [], monthlyHours = null, ...named } = result.value;
++      const department = { ...named, domains, monthlyHours, active: true };
+       checkUnique(department);
+       return repos.departments.insert(department);
+     },
+diff --git a/server/test/departments.api.test.ts b/server/test/departments.api.test.ts
+index 66089ae..d9809da 100644
+--- a/server/test/departments.api.test.ts
++++ b/server/test/departments.api.test.ts
+@@ -18,7 +18,7 @@ describe('departments API', () => {
+   it('creates departments and lists them by name', async () => {
+     const created = await api.request('POST', '/api/departments', { ...SALES, name: ' Sales ', domains: [' Sales.ACME.example '] });
+     assert.equal(created.status, 201);
+-    assert.deepEqual(created.body, { ...SALES, id: 1, active: true });
++    assert.deepEqual(created.body, { ...SALES, id: 1, active: true, monthlyHours: null });
+     await api.request('POST', '/api/departments', { name: 'facilities', costCentre: 'CC-4200' });
+     const { body } = await api.request('GET', '/api/departments');
+     assert.deepEqual(body.map((d: { name: string; domains: string[] }) => [d.name, d.domains]), [
+@@ -42,7 +42,7 @@ describe('departments API', () => {
+     await api.request('POST', '/api/departments', SALES);
+     const changed = await api.request('PATCH', '/api/departments/1', { ...SALES, costCentre: 'CC-4101', active: false });
+     assert.equal(changed.status, 200);
+-    assert.deepEqual(changed.body, { ...SALES, id: 1, costCentre: 'CC-4101', active: false });
++    assert.deepEqual(changed.body, { ...SALES, id: 1, costCentre: 'CC-4101', active: false, monthlyHours: null });
+   });
+ 
+   it('filters the ticket list and the export, and counts what the list has', async () => {
+@@ -57,6 +57,17 @@ describe('departments API', () => {
+     assert.equal((await api.request('GET', '/api/tickets?department=Sales')).status, 400);
+   });
+ 
++  it('has a monthly budget or none', async () => {
++    const { body } = await api.request('POST', '/api/departments', { ...SALES, monthlyHours: 10 });
++    assert.equal(body.monthlyHours, 10);
++    assert.equal((await api.request('PATCH', '/api/departments/1', { active: false })).body.monthlyHours, 10);
++    assert.equal((await api.request('PATCH', '/api/departments/1', { monthlyHours: null })).body.monthlyHours, null);
++    for (const monthlyHours of [0, 1001, 2.5, '10']) {
++      const res = await api.request('PATCH', '/api/departments/1', { monthlyHours });
++      assert.deepEqual([res.status, Object.keys(res.body.error.fields)], [400, ['monthlyHours']]);
++    }
++  });
++
+   it('refuses what is not valid and does not know other ids', async () => {
+     const bad = await api.request('POST', '/api/departments', { name: 'S', costCentre: '4100', domains: ['sales'] });
+     assert.equal(bad.body.error.code, 'validation_failed');
+diff --git a/server/test/reports.api.test.ts b/server/test/reports.api.test.ts
+index a2c5f99..3c4f74a 100644
+--- a/server/test/reports.api.test.ts
++++ b/server/test/reports.api.test.ts
+@@ -60,7 +60,7 @@ describe('reports API', () => {
+   });
+ 
+   it('adds the billable time up by department', async () => {
+-    await api.request('POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] });
++    await api.request('POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'], monthlyHours: 1 });
+     const id = await ticket({ requester: 'kim@sales.acme.example' });
+     const other = await ticket({ requester: 'lee@sales.acme.example' });
+     const nobody = await ticket();
+@@ -72,8 +72,8 @@ describe('reports API', () => {
+     assert.deepEqual(res.body, {
+       month: '2026-03',
+       rows: [
+-        { departmentId: 1, name: 'Sales', costCentre: 'CC-4100', billableMinutes: 75 },
+-        { departmentId: null, name: 'No department', costCentre: '', billableMinutes: 15 },
++        { departmentId: 1, name: 'Sales', costCentre: 'CC-4100', billableMinutes: 75, budgetMinutes: 60 },
++        { departmentId: null, name: 'No department', costCentre: '', billableMinutes: 15, budgetMinutes: null },
+       ],
+       totalBillableMinutes: 90,
+     });
+diff --git a/shared/reports.ts b/shared/reports.ts
+index 25ad8f3..3cf1e87 100644
+--- a/shared/reports.ts
++++ b/shared/reports.ts
+@@ -35,6 +35,8 @@ export interface DepartmentBillingRow {
+   name: string;
+   costCentre: string;
+   billableMinutes: number;
++  /** What was agreed for a month, or null when there is no limit. */
++  budgetMinutes: number | null;
+ }
+ 
+ export interface DepartmentBillingReport {
+diff --git a/shared/types.ts b/shared/types.ts
+index cd98768..c53c057 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -26,6 +26,8 @@ export interface Department {
+   /** The email domains its people write from, in lower case. No two departments share one. */
+   domains: string[];
+   active: boolean;
++  /** The hours a month agreed with the department, or null when there is no limit. */
++  monthlyHours: number | null;
+ }
+ 
+ /** A department in the list of all of them. */
+@@ -38,6 +40,7 @@ export interface DepartmentInput {
+   name: string;
+   costCentre: string;
+   domains?: string[];
++  monthlyHours?: number | null;
+ }
+ 
+ export interface DepartmentPatch extends Partial<DepartmentInput> {
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 323cb7e..2844bb6 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -17,6 +17,7 @@ export const LIMITS = {
+   noteMax: 200,
+   departmentNameMin: 2,
+   departmentNameMax: 60,
++  monthlyHoursMax: 1000,
+ } as const;
+ 
+ export const MESSAGES = {
+@@ -54,6 +55,7 @@ export const MESSAGES = {
+   costCentre: 'Cost centre must look like CC-4100.',
+   domains: 'Domains must look like sales.acme.example.',
+   domainTaken: 'Another department already has one of these domains.',
++  monthlyHours: `Monthly budget must be a whole number of hours between 1 and ${LIMITS.monthlyHoursMax}, or empty.`,
+ } as const;
+ 
+ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+@@ -233,17 +235,29 @@ function checkDomains(value: unknown): string | undefined {
+   return valid ? undefined : MESSAGES.domains;
+ }
+ 
++function checkMonthlyHours(value: unknown): string | undefined {
++  if (value === null) return undefined;
++  const valid = Number.isInteger(value) && (value as number) >= 1 && (value as number) <= LIMITS.monthlyHoursMax;
++  return valid ? undefined : MESSAGES.monthlyHours;
++}
++
+ function tidyDomain(domain: string): string {
+   return domain.trim().toLowerCase();
+ }
+ 
+-const DEPARTMENT_CHECKS: Checks = { name: checkDepartmentName, costCentre: checkCostCentre, domains: checkDomains };
++const DEPARTMENT_CHECKS: Checks = {
++  name: checkDepartmentName,
++  costCentre: checkCostCentre,
++  domains: checkDomains,
++  monthlyHours: checkMonthlyHours,
++};
+ 
+ function departmentFields(raw: Record<string, unknown>): Partial<DepartmentInput> {
+   const fields: Partial<DepartmentInput> = {};
+   if (raw.name !== undefined) fields.name = (raw.name as string).trim();
+   if (raw.costCentre !== undefined) fields.costCentre = (raw.costCentre as string).trim();
+   if (raw.domains !== undefined) fields.domains = [...new Set((raw.domains as string[]).map(tidyDomain))];
++  if (raw.monthlyHours !== undefined) fields.monthlyHours = raw.monthlyHours as number | null;
+   return fields;
+ }
+ 
+diff --git a/web/src/components/DepartmentForm.tsx b/web/src/components/DepartmentForm.tsx
+index dccf88a..3c4b0ab 100644
+--- a/web/src/components/DepartmentForm.tsx
++++ b/web/src/components/DepartmentForm.tsx
+@@ -55,6 +55,11 @@ export function DepartmentForm({ label, initialValues, submitLabel, onSubmit, on
+       <FormField label="Email domains" hint="Separate several with commas, for example: sales.acme.example" error={errors.domains}>
+         {(control) => <input {...control} value={values.domains} onChange={(event) => set('domains', event.target.value)} />}
+       </FormField>
++      <FormField label="Monthly budget (hours)" hint="Leave it empty when there is no limit" error={errors.monthlyHours}>
++        {(control) => (
++          <input {...control} inputMode="numeric" value={values.monthlyHours} onChange={(event) => set('monthlyHours', event.target.value)} />
++        )}
++      </FormField>
+       {failure !== undefined && <ErrorMessage error={failure} />}
+       <div className="actions">
+         <button type="submit" disabled={saving}>
+diff --git a/web/src/lib/departmentFormValues.ts b/web/src/lib/departmentFormValues.ts
+index 66de72d..13d0be1 100644
+--- a/web/src/lib/departmentFormValues.ts
++++ b/web/src/lib/departmentFormValues.ts
+@@ -6,12 +6,19 @@ export interface DepartmentFormValues {
+   costCentre: string;
+   /** Comma-separated. */
+   domains: string;
++  /** Whole hours, or empty for no budget. */
++  monthlyHours: string;
+ }
+ 
+-export const EMPTY_DEPARTMENT: DepartmentFormValues = { name: '', costCentre: '', domains: '' };
++export const EMPTY_DEPARTMENT: DepartmentFormValues = { name: '', costCentre: '', domains: '', monthlyHours: '' };
+ 
+ export function formValuesFromDepartment(department: Department): DepartmentFormValues {
+-  return { name: department.name, costCentre: department.costCentre, domains: department.domains.join(', ') };
++  return {
++    name: department.name,
++    costCentre: department.costCentre,
++    domains: department.domains.join(', '),
++    monthlyHours: department.monthlyHours?.toString() ?? '',
++  };
+ }
+ 
+ export function toDepartmentInput(values: DepartmentFormValues): DepartmentInput {
+@@ -22,5 +29,6 @@ export function toDepartmentInput(values: DepartmentFormValues): DepartmentInput
+       .split(',')
+       .map((domain) => domain.trim())
+       .filter((domain) => domain !== ''),
++    monthlyHours: values.monthlyHours.trim() === '' ? null : Number(values.monthlyHours),
+   };
+ }
+diff --git a/web/src/pages/DepartmentsPage.test.tsx b/web/src/pages/DepartmentsPage.test.tsx
+index 5fd723b..71c38be 100644
+--- a/web/src/pages/DepartmentsPage.test.tsx
++++ b/web/src/pages/DepartmentsPage.test.tsx
+@@ -18,7 +18,7 @@ describe('DepartmentsPage', () => {
+     within(screen.getByRole('table', { name: 'Departments' }))
+       .getAllByRole('row')
+       .slice(1)
+-      .map((row) => [within(row).getByRole('rowheader'), ...within(row).getAllByRole('cell').slice(0, 3)].map((cell) => cell.textContent));
++      .map((row) => [within(row).getByRole('rowheader'), ...within(row).getAllByRole('cell').slice(0, 4)].map((cell) => cell.textContent));
+ 
+   it('adds a department at its place and empties the form', async () => {
+     const { user } = renderApp(server, { path: '/departments' });
+@@ -26,10 +26,11 @@ describe('DepartmentsPage', () => {
+     await user.type(screen.getByLabelText('Name'), 'Marketing');
+     await user.type(screen.getByLabelText('Cost centre'), 'CC-4300');
+     await user.type(screen.getByLabelText('Email domains'), 'mkt.acme.example, press.acme.example');
++    await user.type(screen.getByLabelText('Monthly budget (hours)'), '10');
+     await user.click(screen.getByRole('button', { name: 'Add department' }));
+     await expect.poll(rows).toEqual([
+-      ['Marketing', 'CC-4300', 'mkt.acme.example, press.acme.example', 'Active'],
+-      ['Sales', 'CC-4100', 'sales.acme.example', 'Active'],
++      ['Marketing', 'CC-4300', 'mkt.acme.example, press.acme.example', '10 h', 'Active'],
++      ['Sales', 'CC-4100', 'sales.acme.example', 'None', 'Active'],
+     ]);
+     expect(screen.getByLabelText('Name')).toHaveValue('');
+   });
+@@ -52,7 +53,7 @@ describe('DepartmentsPage', () => {
+     await user.type(name, ' EMEA');
+     await user.click(screen.getByRole('button', { name: 'Save' }));
+     await user.click(await screen.findByRole('button', { name: 'Deactivate Sales EMEA' }));
+-    await expect.poll(rows).toEqual([['Sales EMEA', 'CC-4100', 'sales.acme.example', 'Inactive']]);
++    await expect.poll(rows).toEqual([['Sales EMEA', 'CC-4100', 'sales.acme.example', 'None', 'Inactive']]);
+     expect(await screen.findByRole('button', { name: 'Reactivate Sales EMEA' })).toBeEnabled();
+   });
+ });
+diff --git a/web/src/pages/DepartmentsPage.tsx b/web/src/pages/DepartmentsPage.tsx
+index 8c5f571..134f5e5 100644
+--- a/web/src/pages/DepartmentsPage.tsx
++++ b/web/src/pages/DepartmentsPage.tsx
+@@ -55,6 +55,7 @@ export function DepartmentsPage() {
+               <th scope="col">Name</th>
+               <th scope="col">Cost centre</th>
+               <th scope="col">Email domains</th>
++              <th scope="col">Monthly budget</th>
+               <th scope="col">Status</th>
+               <th scope="col">Tickets</th>
+               <th scope="col">
+@@ -68,6 +69,7 @@ export function DepartmentsPage() {
+                 <th scope="row">{department.name}</th>
+                 <td>{department.costCentre}</td>
+                 <td>{department.domains.join(', ')}</td>
++                <td>{department.monthlyHours === null ? 'None' : `${department.monthlyHours} h`}</td>
+                 <td>{department.active ? 'Active' : 'Inactive'}</td>
+                 <td>
+                   <Link to={`/tickets?department=${department.id}`}>{department.ticketCount}</Link>
+diff --git a/web/src/pages/ReportsPage.test.tsx b/web/src/pages/ReportsPage.test.tsx
+index e3e2e36..787fed7 100644
+--- a/web/src/pages/ReportsPage.test.tsx
++++ b/web/src/pages/ReportsPage.test.tsx
+@@ -33,12 +33,28 @@ describe('ReportsPage', () => {
+     const sla = await screen.findByRole('table', { name: 'SLA by priority' });
+     await expect.poll(() => cells(sla)[0]).toEqual(['Urgent', '1', '0', '1']);
+     expect(cells(screen.getByRole('table', { name: 'Billable hours by ticket' }))).toEqual([['VPN drops', 'someone@acme.example', '1.00']]);
+-    expect(cells(screen.getByRole('table', { name: 'Billable hours by department' }))).toEqual([['No department', '', '1.00']]);
++    expect(cells(screen.getByRole('table', { name: 'Billable hours by department' }))).toEqual([['No department', '', '1.00', 'None']]);
+     expect(screen.getByText('Total billable: 1.00 hours')).toBeInTheDocument();
+     const grace = cells(screen.getByRole('table', { name: 'Workload by person' })).find((row) => row[0] === 'Grace Hopper')!;
+     expect([grace[0], grace[1], grace[3]]).toEqual(['Grace Hopper', '1', '50m']);
+   });
+ 
++  it('says by how much a department went over its budget', async () => {
++    await apiRequest(server, 'POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'], monthlyHours: 2 });
++    const ticket = await createTicket(server, { requester: 'kim@sales.acme.example' });
++    const log = (duration: string, date: string) => apiRequest(server, 'POST', `/api/tickets/${ticket.id}/time`, { duration, date });
++    await log('2h', '2026-02-10');
++    await log('2h', '2026-03-10');
++    await log('50m', '2026-03-11');
++
++    renderApp(server, { path: '/reports' });
++    fireEvent.change(await screen.findByLabelText('Month'), { target: { value: '2026-03' } });
++    const rows = () => cells(screen.getByRole('table', { name: 'Billable hours by department' }));
++    await expect.poll(rows).toEqual([['Sales', 'CC-4100', '3.00', '2.00Over by 1.00 hours']]);
++    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2026-02' } });
++    await expect.poll(rows).toEqual([['Sales', 'CC-4100', '2.00', '2.00']]);
++  });
++
+   it('says when nothing was logged', async () => {
+     renderApp(server, { path: '/reports' });
+     fireEvent.change(await screen.findByLabelText('Month'), { target: { value: '2025-01' } });
+diff --git a/web/src/pages/ReportsPage.tsx b/web/src/pages/ReportsPage.tsx
+index b5619a4..f4e7c41 100644
+--- a/web/src/pages/ReportsPage.tsx
++++ b/web/src/pages/ReportsPage.tsx
+@@ -140,6 +140,7 @@ export class ReportsPage extends Component<object, State> {
+                     <th scope="col">Department</th>
+                     <th scope="col">Cost centre</th>
+                     <th scope="col">Billable hours</th>
++                    <th scope="col">Budget</th>
+                   </tr>
+                 </thead>
+                 <tbody>
+@@ -148,6 +149,12 @@ export class ReportsPage extends Component<object, State> {
+                       <th scope="row">{row.name}</th>
+                       <td>{row.costCentre}</td>
+                       <td>{formatHours(row.billableMinutes)}</td>
++                      <td>
++                        {row.budgetMinutes === null ? 'None' : formatHours(row.budgetMinutes)}
++                        {row.budgetMinutes !== null && row.billableMinutes > row.budgetMinutes && (
++                          <p className="over-budget">Over by {formatHours(row.billableMinutes - row.budgetMinutes)} hours</p>
++                        )}
++                      </td>
+                     </tr>
+                   ))}
+                 </tbody>
+diff --git a/web/src/styles.css b/web/src/styles.css
+index 1c26cc7..80f6a38 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -72,6 +72,7 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .tile strong { display: block; font-size: 2rem; }
+ .tile-breached strong { color: var(--danger); }
+ .as-of { color: #5b6472; }
++.over-budget { margin: 0; font-weight: 600; color: #b3261e; }
+ .reports table, table.team, table.departments { width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 1rem; }
+ .reports th, .reports td, table.team th, table.team td, table.departments th, table.departments td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #eceff3; }
+ .month { display: flex; flex-direction: column; gap: 0.25rem; max-width: 12rem; margin-bottom: 1rem; }

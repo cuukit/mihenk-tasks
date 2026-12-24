@@ -1,0 +1,543 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 275a283..1198c3b 100644
+--- a/README.md
++++ b/README.md
+@@ -81,7 +81,7 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/tickets/export.csv` | the list as CSV: same filters and `sort` as `GET /api/tickets`, every page |
+ | `GET /api/users` | the team, including people who left (`active: false`) |
+ | `PATCH /api/users/:id` | `{ "active": false }` when someone leaves |
+-| `GET /api/departments` | the departments by name, including inactive ones (`active: false`) |
++| `GET /api/departments` | the departments by name, including inactive ones (`active: false`), each with its `ticketCount` |
+ | `POST /api/departments` | create: `name`, `costCentre` (`CC-4100`), optional `domains` → 201 |
+ | `PATCH /api/departments/:id` | change any of the create fields, and `active` |
+ | `GET /api/labels` | labels in use, sorted |
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..f9d4d01 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -1,4 +1,4 @@
+-import { UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
++import { NO_DEPARTMENT, UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
+ import type { Ticket, TicketSummary } from '../../../../shared/types.ts';
+ import type { TicketFilter, TicketRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
+@@ -24,6 +24,9 @@ function matches(ticket: Ticket, filter: TicketFilter): boolean {
+       return false;
+     }
+   }
++  if (filter.department !== undefined) {
++    if (ticket.departmentId !== (filter.department === NO_DEPARTMENT ? null : filter.department)) return false;
++  }
+   if (filter.label && !ticket.labels.includes(filter.label)) return false;
+   if (filter.q) {
+     const needle = filter.q.toLowerCase();
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 8fea26c..8e4aa00 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,4 +1,4 @@
+-import type { SortKey } from '../../../shared/query.ts';
++import type { DepartmentFilter, SortKey } from '../../../shared/query.ts';
+ import type { ActivityEvent, Comment, Department, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+@@ -6,6 +6,7 @@ export interface TicketFilter {
+   priority?: Priority;
+   /** A user id, or UNASSIGNED from shared/query.ts. */
+   assignee?: string;
++  department?: DepartmentFilter;
+   label?: string;
+   /** Case-insensitive text found in the title or the description. */
+   q?: string;
+diff --git a/server/src/services/departmentService.ts b/server/src/services/departmentService.ts
+index 1f6e217..a00771e 100644
+--- a/server/src/services/departmentService.ts
++++ b/server/src/services/departmentService.ts
+@@ -1,10 +1,10 @@
+-import type { Department } from '../../../shared/types.ts';
++import type { Department, DepartmentRow } from '../../../shared/types.ts';
+ import { MESSAGES, validateDepartmentInput, validateDepartmentPatch, type FieldErrors } from '../../../shared/validation.ts';
+ import { NotFoundError, ValidationError } from '../errors.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ 
+ export interface DepartmentService {
+-  list(): Department[];
++  list(): DepartmentRow[];
+   create(raw: unknown): Department;
+   update(id: number, raw: unknown): Department;
+ }
+@@ -25,7 +25,11 @@ export function createDepartmentService(repos: Repositories): DepartmentService
+ 
+   return {
+     list() {
+-      return repos.departments.list();
++      const counts = new Map<number | null, number>();
++      for (const { departmentId } of repos.tickets.search({}, 'newest')) {
++        counts.set(departmentId, (counts.get(departmentId) ?? 0) + 1);
++      }
++      return repos.departments.list().map((department) => ({ ...department, ticketCount: counts.get(department.id) ?? 0 }));
+     },
+ 
+     create(raw) {
+diff --git a/server/test/departments.api.test.ts b/server/test/departments.api.test.ts
+index cc88432..66089ae 100644
+--- a/server/test/departments.api.test.ts
++++ b/server/test/departments.api.test.ts
+@@ -1,6 +1,6 @@
+ import assert from 'node:assert/strict';
+ import { afterEach, beforeEach, describe, it } from 'node:test';
+-import { startApi, type TestApi } from './helpers.ts';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
+ 
+ const SALES = { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] };
+ 
+@@ -45,6 +45,18 @@ describe('departments API', () => {
+     assert.deepEqual(changed.body, { ...SALES, id: 1, costCentre: 'CC-4101', active: false });
+   });
+ 
++  it('filters the ticket list and the export, and counts what the list has', async () => {
++    await api.request('POST', '/api/departments', SALES);
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'Theirs', requester: 'kim@sales.acme.example' });
++    await api.request('POST', '/api/tickets', { ...validTicket, title: 'Nobody one' });
++    const titles = async (department: string) =>
++      (await api.request('GET', `/api/tickets?department=${department}`)).body.items.map((t: { title: string }) => t.title);
++    assert.deepEqual(await titles('1'), ['Theirs']);
++    assert.deepEqual(await titles('none'), ['Nobody one']);
++    assert.equal((await api.request('GET', '/api/departments')).body[0].ticketCount, 1);
++    assert.equal((await api.request('GET', '/api/tickets?department=Sales')).status, 400);
++  });
++
+   it('refuses what is not valid and does not know other ids', async () => {
+     const bad = await api.request('POST', '/api/departments', { name: 'S', costCentre: '4100', domains: ['sales'] });
+     assert.equal(bad.body.error.code, 'validation_failed');
+diff --git a/shared/query.ts b/shared/query.ts
+index 9974d7f..5bcbf08 100644
+--- a/shared/query.ts
++++ b/shared/query.ts
+@@ -13,10 +13,15 @@ export const MAX_PAGE_SIZE = 100;
+ /** `assignee` takes a user id, or this value for tickets nobody is assigned to. */
+ export const UNASSIGNED = 'none';
+ 
++/** `department` takes a department's id, or this value for tickets that belong to none. */
++export const NO_DEPARTMENT = 'none';
++export type DepartmentFilter = number | typeof NO_DEPARTMENT;
++
+ export interface TicketQuery {
+   status?: Status;
+   priority?: Priority;
+   assignee?: string;
++  department?: DepartmentFilter;
+   label?: string;
+   q?: string;
+   sort?: SortKey;
+@@ -35,6 +40,12 @@ export function toSearchParams(query: TicketQuery): URLSearchParams {
+   return params;
+ }
+ 
++/** Undefined when the text names no department, as in an address somebody edited. */
++export function readDepartment(text: string | null): DepartmentFilter | undefined {
++  if (text === NO_DEPARTMENT) return NO_DEPARTMENT;
++  return text !== null && /^\d+$/.test(text) ? Number(text) : undefined;
++}
++
+ function positiveInt(value: string | null): number | undefined {
+   if (value === null) return undefined;
+   if (!/^\d+$/.test(value)) return Number.NaN;
+@@ -60,6 +71,12 @@ export function parseTicketQuery(params: URLSearchParams): ValidationResult<Pars
+   const assignee = params.get('assignee');
+   if (assignee) query.assignee = assignee;
+ 
++  const department = params.get('department');
++  if (department) {
++    query.department = readDepartment(department);
++    if (query.department === undefined) errors.department = 'Department must be a department id or none.';
++  }
++
+   const label = params.get('label');
+   if (label) query.label = label;
+ 
+diff --git a/shared/types.ts b/shared/types.ts
+index 09f594a..670fbf4 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -28,6 +28,12 @@ export interface Department {
+   active: boolean;
+ }
+ 
++/** A department in the list of all of them. */
++export interface DepartmentRow extends Department {
++  /** How many tickets the ticket list has for it. */
++  ticketCount: number;
++}
++
+ export interface DepartmentInput {
+   name: string;
+   costCentre: string;
+diff --git a/tests/integration/departmentFilter.test.tsx b/tests/integration/departmentFilter.test.tsx
+new file mode 100644
+index 0000000..1a7f06c
+--- /dev/null
++++ b/tests/integration/departmentFilter.test.tsx
+@@ -0,0 +1,45 @@
++import { screen, within } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { apiRequest, createTicket, renderApp, startServer, type TestServer } from '../support/harness.tsx';
++
++describe('the tickets of one department', () => {
++  let server: TestServer;
++
++  beforeEach(async () => {
++    server = await startServer({ seed: false });
++    await apiRequest(server, 'POST', '/api/departments', { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] });
++    await createTicket(server, { title: 'Sales one', requester: 'kim@sales.acme.example' });
++    await createTicket(server, { title: 'Nobody one' });
++  });
++
++  afterEach(async () => {
++    await server.close();
++  });
++
++  it('opens from the number on the departments page and stays after a ticket', async () => {
++    const { user } = renderApp(server, { path: '/departments' });
++    await user.click(await screen.findByRole('link', { name: '1' }));
++    expect(await screen.findByRole('link', { name: 'Sales one' })).toBeInTheDocument();
++    expect(screen.queryByRole('link', { name: 'Nobody one' })).not.toBeInTheDocument();
++    expect(await screen.findByRole('option', { name: 'Sales', selected: true })).toBeInTheDocument();
++
++    await user.click(screen.getByRole('link', { name: 'Sales one' }));
++    await user.click(await screen.findByRole('link', { name: 'Back to tickets' }));
++    expect(await screen.findByText('Page 1 of 1 · 1 ticket')).toBeInTheDocument();
++
++    await user.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Tickets' }));
++    expect(await screen.findByText('Page 1 of 1 · 2 tickets')).toBeInTheDocument();
++  });
++
++  it('works together with the other filters, and the menu clears them all', async () => {
++    const { user } = renderApp(server);
++    await screen.findByRole('option', { name: 'Sales' });
++    await user.selectOptions(screen.getByLabelText('Department'), 'Sales');
++    await user.selectOptions(screen.getByLabelText('Status'), 'Closed');
++    expect(await screen.findByText('No tickets match these filters.')).toBeInTheDocument();
++    expect(screen.getByRole('link', { name: 'Export CSV' })).toHaveAttribute('href', expect.stringMatching(/department=1/));
++    await user.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Tickets' }));
++    expect(await screen.findByText('Page 1 of 1 · 2 tickets')).toBeInTheDocument();
++    expect(screen.getByLabelText('Status')).toHaveDisplayValue('Any status');
++  });
++});
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 4ab3f4d..c4cf691 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -1,3 +1,5 @@
++import { useRef } from 'react';
++import { readDepartment } from '../../shared/query.ts';
+ import { ApiProvider } from './api/ApiContext.tsx';
+ import type { ApiClient } from './api/client.ts';
+ import { Layout } from './components/Layout.tsx';
+@@ -15,7 +17,7 @@ import { RequesterViewPage } from './pages/RequesterViewPage.tsx';
+ import { TeamPage } from './pages/TeamPage.tsx';
+ import { TicketDetailPage } from './pages/TicketDetailPage.tsx';
+ import { TicketListPage } from './pages/TicketListPage.tsx';
+-import { matchPath, RouterProvider, useRouter } from './router.tsx';
++import { matchPath, queryOf, RouterProvider, useRouter } from './router.tsx';
+ 
+ export interface AppProps {
+   client: ApiClient;
+@@ -29,8 +31,14 @@ function ticketId(params: Record<string, string> | null): number | null {
+ }
+ 
+ function Routes() {
+-  const { path } = useRouter();
+-  if (matchPath('/', path) || matchPath('/tickets', path)) return <TicketListPage />;
++  const { path, visit } = useRouter();
++  // Where "Back to tickets" goes: the list as it was left, with the department in its address.
++  const list = useRef('/tickets');
++  if (matchPath('/', path) || matchPath('/tickets', path)) {
++    list.current = path;
++    // A list opened anew starts without the filters of the one before it.
++    return <TicketListPage key={visit} department={readDepartment(queryOf(path).get('department'))} />;
++  }
+   if (matchPath('/tickets/new', path)) return <NewTicketPage />;
+   if (matchPath('/dashboard', path)) return <DashboardPage />;
+   if (matchPath('/reports', path)) return <ReportsPage />;
+@@ -42,7 +50,7 @@ function Routes() {
+   const requesterView = ticketId(matchPath('/tickets/:id/requester-view', path));
+   if (requesterView !== null) return <RequesterViewPage key={requesterView} id={requesterView} />;
+   const detail = ticketId(matchPath('/tickets/:id', path));
+-  if (detail !== null) return <TicketDetailPage key={detail} id={detail} />;
++  if (detail !== null) return <TicketDetailPage key={detail} id={detail} backTo={list.current} />;
+   return <NotFoundPage />;
+ }
+ 
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index 634b9a5..281f695 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -8,6 +8,7 @@ import type {
+   Department,
+   DepartmentInput,
+   DepartmentPatch,
++  DepartmentRow,
+   OutboxEmail,
+   Page,
+   PortalTicket,
+@@ -59,7 +60,7 @@ export interface ApiClient {
+   removeTimeEntry(ticketId: number, entryId: number): Promise<void>;
+   listUsers(): Promise<User[]>;
+   updateUser(id: string, patch: UserPatch): Promise<User>;
+-  listDepartments(): Promise<Department[]>;
++  listDepartments(): Promise<DepartmentRow[]>;
+   createDepartment(input: DepartmentInput): Promise<Department>;
+   updateDepartment(id: number, patch: DepartmentPatch): Promise<Department>;
+   listLabels(): Promise<string[]>;
+diff --git a/web/src/components/TicketFilters.tsx b/web/src/components/TicketFilters.tsx
+index 030a7be..369fdc9 100644
+--- a/web/src/components/TicketFilters.tsx
++++ b/web/src/components/TicketFilters.tsx
+@@ -1,8 +1,9 @@
+ import { useState, type FormEvent } from 'react';
+ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+-import { SORT_KEYS, UNASSIGNED, type SortKey, type TicketQuery } from '../../../shared/query.ts';
++import { NO_DEPARTMENT, readDepartment, SORT_KEYS, UNASSIGNED, type SortKey, type TicketQuery } from '../../../shared/query.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import { PRIORITIES, STATUSES, type Priority, type Status } from '../../../shared/types.ts';
++import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ 
+ const SORT_LABELS: Record<SortKey, string> = {
+@@ -19,6 +20,7 @@ interface TicketFiltersProps {
+ 
+ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+   const { users } = useUsers();
++  const { departments } = useDepartments();
+   const [text, setText] = useState(value.q ?? '');
+ 
+   function update(patch: Partial<TicketQuery>) {
+@@ -81,6 +83,19 @@ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+         </select>
+       </label>
+ 
++      <label>
++        Department
++        <select value={value.department ?? ''} onChange={(event) => update({ department: readDepartment(event.target.value) })}>
++          <option value="">Any department</option>
++          <option value={NO_DEPARTMENT}>No department</option>
++          {departments.map((department) => (
++            <option key={department.id} value={department.id}>
++              {department.active ? department.name : `${department.name} (inactive)`}
++            </option>
++          ))}
++        </select>
++      </label>
++
+       <label>
+         Sort by
+         <select value={value.sort ?? 'newest'} onChange={(event) => update({ sort: event.target.value as SortKey })}>
+diff --git a/web/src/hooks/useDepartments.tsx b/web/src/hooks/useDepartments.tsx
+index 543a89f..602fa65 100644
+--- a/web/src/hooks/useDepartments.tsx
++++ b/web/src/hooks/useDepartments.tsx
+@@ -1,11 +1,11 @@
+ import { createContext, useContext, useMemo, type ReactNode } from 'react';
+-import type { Department } from '../../../shared/types.ts';
++import type { Department, DepartmentRow } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { useAsync } from './useAsync.ts';
+ 
+ interface DepartmentsValue {
+   /** All of them by name, including the inactive ones: old tickets still name them. */
+-  departments: Department[];
++  departments: DepartmentRow[];
+   byId: Map<number, Department>;
+   loaded: boolean;
+   error: Error | undefined;
+diff --git a/web/src/main.tsx b/web/src/main.tsx
+index eb2ceac..e18e260 100644
+--- a/web/src/main.tsx
++++ b/web/src/main.tsx
+@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
+ import { createRoot } from 'react-dom/client';
+ import { createApiClient } from './api/client.ts';
+ import { App } from './App.tsx';
++import { currentAddress } from './router.tsx';
+ import './styles.css';
+ 
+ // There is no sign-in yet: the desk acts as the first agent on the team.
+@@ -9,6 +10,6 @@ const client = createApiClient({ userId: 'u1' });
+ 
+ createRoot(document.getElementById('root')!).render(
+   <StrictMode>
+-    <App client={client} initialPath={window.location.pathname} syncWithBrowser />
++    <App client={client} initialPath={currentAddress()} syncWithBrowser />
+   </StrictMode>,
+ );
+diff --git a/web/src/pages/DepartmentsPage.tsx b/web/src/pages/DepartmentsPage.tsx
+index b1bb8e3..1c4352f 100644
+--- a/web/src/pages/DepartmentsPage.tsx
++++ b/web/src/pages/DepartmentsPage.tsx
+@@ -6,6 +6,7 @@ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { useDepartments } from '../hooks/useDepartments.tsx';
+ import { EMPTY_DEPARTMENT, formValuesFromDepartment } from '../lib/departmentFormValues.ts';
++import { Link } from '../router.tsx';
+ 
+ export function DepartmentsPage() {
+   const api = useApi();
+@@ -47,6 +48,7 @@ export function DepartmentsPage() {
+               <th scope="col">Cost centre</th>
+               <th scope="col">Email domains</th>
+               <th scope="col">Status</th>
++              <th scope="col">Tickets</th>
+               <th scope="col">
+                 <span className="visually-hidden">Actions</span>
+               </th>
+@@ -59,6 +61,9 @@ export function DepartmentsPage() {
+                 <td>{department.costCentre}</td>
+                 <td>{department.domains.join(', ')}</td>
+                 <td>{department.active ? 'Active' : 'Inactive'}</td>
++                <td>
++                  <Link to={`/tickets?department=${department.id}`}>{department.ticketCount}</Link>
++                </td>
+                 <td>
+                   <div className="actions">
+                     <button type="button" aria-label={`Edit ${department.name}`} onClick={() => setEditing(department)}>
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index e6dee3b..8187bd0 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -95,7 +95,7 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+   );
+ }
+ 
+-export function TicketDetailPage({ id }: { id: number }) {
++export function TicketDetailPage({ id, backTo }: { id: number; backTo: string }) {
+   const api = useApi();
+   const loaded = useAsync(() => api.getTicket(id), `ticket-${id}`);
+   const comments = useAsync(() => api.listComments(id), `comments-${id}`);
+@@ -111,7 +111,7 @@ export function TicketDetailPage({ id }: { id: number }) {
+ 
+   return (
+     <article className="ticket-detail">
+-      <Link to="/tickets">Back to tickets</Link>
++      <Link to={backTo}>Back to tickets</Link>
+       {loaded.status === 'error' && <ErrorMessage error={loaded.error} />}
+       {!ticket && loaded.status === 'loading' && <Loading label="Loading ticket…" />}
+       {ticket && <TicketDetails ticket={ticket} onChange={changed} />}
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..da223c9 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -1,5 +1,5 @@
+ import { useState } from 'react';
+-import { DEFAULT_PAGE_SIZE, type TicketQuery } from '../../../shared/query.ts';
++import { DEFAULT_PAGE_SIZE, type DepartmentFilter, type TicketQuery } from '../../../shared/query.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+@@ -7,13 +7,21 @@ import { Pagination } from '../components/Pagination.tsx';
+ import { TicketFilters } from '../components/TicketFilters.tsx';
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
+-import { Link } from '../router.tsx';
++import { Link, useRouter } from '../router.tsx';
+ 
+-export function TicketListPage() {
++/** The department is in the address; the other filters live as long as the page. */
++export function TicketListPage({ department }: { department?: DepartmentFilter }) {
+   const api = useApi();
+-  const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
++  const { navigate } = useRouter();
++  const [filters, setFilters] = useState<TicketQuery>({ sort: 'newest', page: 1 });
++  const query: TicketQuery = { ...filters, department };
+   const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
+ 
++  function change({ department: chosen, ...others }: TicketQuery) {
++    setFilters(others);
++    if (chosen !== department) navigate(chosen === undefined ? '/tickets' : `/tickets?department=${chosen}`, { replace: true });
++  }
++
+   return (
+     <section className="ticket-list">
+       <div className="page-header">
+@@ -28,7 +36,7 @@ export function TicketListPage() {
+         </div>
+       </div>
+ 
+-      <TicketFilters value={query} onChange={setQuery} />
++      <TicketFilters value={query} onChange={change} />
+ 
+       {tickets.status === 'error' && <ErrorMessage error={tickets.error} />}
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+@@ -40,7 +48,7 @@ export function TicketListPage() {
+           page={tickets.data.page}
+           pageSize={tickets.data.pageSize ?? DEFAULT_PAGE_SIZE}
+           total={tickets.data.total}
+-          onChange={(page) => setQuery((current) => ({ ...current, page }))}
++          onChange={(page) => setFilters((current) => ({ ...current, page }))}
+         />
+       )}
+     </section>
+diff --git a/web/src/router.tsx b/web/src/router.tsx
+index 9f057e2..311b356 100644
+--- a/web/src/router.tsx
++++ b/web/src/router.tsx
+@@ -1,7 +1,10 @@
+ import { createContext, useCallback, useContext, useEffect, useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
+ 
+ interface RouterValue {
++  /** The path with its query, if it has one. */
+   path: string;
++  /** Another number for every page opened. Replacing the address stays on the same one. */
++  visit: number;
+   navigate(to: string, options?: { replace?: boolean }): void;
+ }
+ 
+@@ -14,12 +17,17 @@ interface RouterProviderProps {
+   children: ReactNode;
+ }
+ 
++/** What the address bar says, as `path` holds it. */
++export function currentAddress(): string {
++  return window.location.pathname + window.location.search;
++}
++
+ export function RouterProvider({ initialPath, syncWithBrowser = false, children }: RouterProviderProps) {
+-  const [path, setPath] = useState(initialPath);
++  const [{ path, visit }, setPlace] = useState({ path: initialPath, visit: 0 });
+ 
+   useEffect(() => {
+     if (!syncWithBrowser) return;
+-    const onPop = () => setPath(window.location.pathname);
++    const onPop = () => setPlace((place) => ({ path: currentAddress(), visit: place.visit + 1 }));
+     window.addEventListener('popstate', onPop);
+     return () => window.removeEventListener('popstate', onPop);
+   }, [syncWithBrowser]);
+@@ -30,12 +38,12 @@ export function RouterProvider({ initialPath, syncWithBrowser = false, children
+         if (options.replace) window.history.replaceState(null, '', to);
+         else window.history.pushState(null, '', to);
+       }
+-      setPath(to);
++      setPlace((place) => ({ path: to, visit: options.replace ? place.visit : place.visit + 1 }));
+     },
+     [syncWithBrowser],
+   );
+ 
+-  return <RouterContext.Provider value={{ path, navigate }}>{children}</RouterContext.Provider>;
++  return <RouterContext.Provider value={{ path, visit, navigate }}>{children}</RouterContext.Provider>;
+ }
+ 
+ export function useRouter(): RouterValue {
+@@ -44,6 +52,12 @@ export function useRouter(): RouterValue {
+   return value;
+ }
+ 
++/** The query of a path, "/tickets?department=3". */
++export function queryOf(path: string): URLSearchParams {
++  const at = path.indexOf('?');
++  return new URLSearchParams(at === -1 ? '' : path.slice(at));
++}
++
+ export type RouteParams = Record<string, string>;
+ 
+ /** Matches "/tickets/:id" style patterns against a path. */
