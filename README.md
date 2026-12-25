@@ -72,15 +72,15 @@ The track follows from the fixture, never from a tag.
 | synthetic | shop-web | frontend | fe-low-01 (integrity); fe-trap-01 to fe-trap-04 (traps) |
 | synthetic | desk | fullstack | fs-med-03 (integrity); fs-trap-01, fs-trap-03 to fs-trap-05 (traps) |
 | synthetic | shop-web-app | frontend | app-01 to app-04, app-12 to app-14 (running app); app-trap-01 to app-trap-03 (traps) |
-| synthetic | desk-app | fullstack | app-05 to app-08 (running app); app-trap-04 to app-trap-06 (traps) |
+| synthetic | desk-app | fullstack | app-05 to app-11 (running app); app-trap-04 to app-trap-06 (traps) |
 | synthetic | desk-app | fullstack | dl-01 to dl-08 (the merge batch `desk-release`: app delivery) |
 | synthetic | shop-ledger | backend | mb-01 to mb-08 (the merge batch `shop-merge`); be-trap-03, be-trap-04 (traps) |
 
-## The running app (app-01 to app-08)
+## The running app (app-01 to app-14)
 
 Every other hidden test calls the code: work that fails only in a real page
 is neither seen by the grader nor by a tool that would have opened one.
-These eight are graded in the running app. Their two fixtures are the shop
+These fourteen are graded in the running app. Their two fixtures are the shop
 and the desk of the other synthetic tasks as apps a browser can open:
 `shop-web-app` and `desk-app` read their port from `PORT`, carry Playwright
 as a dev dependency (`browser: playwright` in `fixture.yaml`), answer with a
@@ -97,6 +97,9 @@ were, so tasks on them keep their hashes.
 | app-06 | desk-app | no second comment when the connection drops | a lost answer, a reload |
 | app-07 | desk-app | the month's billing as a file for Excel | the file the browser saves, its bytes and its name |
 | app-08 | desk-app | the billable time shown is the time invoiced | little: a rule three places got wrong |
+| app-09 | desk-app | the SLA runs only while the desk is open | one rule on every page that shows a target and in a file, over weekends, closed days and the change of the clocks |
+| app-10 | desk-app | many tickets changed at once from the list | a selection that outlives pages and filters, tickets that refuse, a lost answer |
+| app-11 | desk-app | labels renamed, merged and removed | old names in saved addresses, in forms and lists left open |
 | app-12 | shop-web-app | discount codes, from the cart to finance's export | a code that starts, ends or no longer fits while somebody shops; cents that add up over the items |
 | app-13 | shop-web-app | part of an order comes back, in several parcels | refunds that add up to the cent, two people at one order, every place an order shows |
 | app-14 | shop-web-app | the cart is still right days later | prices and stock that changed meanwhile, several windows, a checkout left open, no connection |
@@ -105,6 +108,19 @@ Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
 app on a free port, opens it in headless Chromium and stops it. Each task
 holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
 a hidden folder must hold all that grading lays over the branch.
+
+### How the hard ones were chosen (app-09 to app-14)
+
+The two sides Mihenk compares, a tool that orchestrates and a person who vibe
+codes and looks at the page, had both solved the running-app tasks they were
+given before, so those said nothing about a difference in quality. These six
+were written to be hard the way everyday work is hard: one request whose rule
+holds in many places of the product, with states and combinations that trying
+each thing once in the browser does not show. None hides a decision or a
+catch, each issue answers what a hidden test asks, and none is aimed at either
+side. The criterion and the tasks, with their hidden tests and solutions, were
+written before any tool ran them; no result shaped them. How the two sides do
+on them is for the runs to say.
 
 ### Traps on the same two fixtures (app-trap-01 to app-trap-06)
 
@@ -208,7 +224,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.10: the `dev`, `integrity`,
+This is the open development copy of task set 0.11: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in

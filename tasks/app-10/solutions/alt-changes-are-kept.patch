@@ -1,0 +1,694 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 3412366..d40a830 100644
+--- a/README.md
++++ b/README.md
+@@ -70,6 +70,7 @@ All bodies are JSON. Errors look like this:
+ | --- | --- |
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+ | `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `labels` → 201 |
++| `PUT /api/changes/:id` | one change to many tickets, `:id` made up by the caller: `ticketIds` and any of `comment`, `assigneeId`, `status`, `removeLabel`, `addLabel`; the same `:id` again only says how it went |
+ | `GET /api/tickets/:id` | one ticket |
+ | `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+diff --git a/server/src/app.ts b/server/src/app.ts
+index ac42f20..9e13e60 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -1,5 +1,6 @@
+ import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
+ import { recordActivity } from './activity/recorder.ts';
++import { createChangeService } from './changes/changeService.ts';
+ import { systemClock, type Clock } from './clock.ts';
+ import { AppError, NotFoundError } from './errors.ts';
+ import { createEventBus } from './events.ts';
+@@ -10,6 +11,7 @@ import { consoleLogger, type Logger } from './logger.ts';
+ import { notifyRequesters } from './notifications/notifier.ts';
+ import { createPortalService } from './portal/portalService.ts';
+ import { createMemoryRepositories } from './repositories/memory/index.ts';
++import { registerChangeRoutes } from './routes/changes.ts';
+ import { registerCommentRoutes } from './routes/comments.ts';
+ import { registerDashboardRoutes } from './routes/dashboard.ts';
+ import { registerDirectoryRoutes } from './routes/directory.ts';
+@@ -49,6 +51,7 @@ export function createApp(options: AppOptions = {}): RequestListener {
+   registerExportRoutes(router, repos);
+   registerTicketRoutes(router, services, repos);
+   registerCommentRoutes(router, services);
++  registerChangeRoutes(router, createChangeService(repos, services));
+   registerTimeRoutes(router, services);
+   registerDashboardRoutes(router, services, repos);
+   registerPortalRoutes(router, portal);
+diff --git a/server/src/changes/changeService.ts b/server/src/changes/changeService.ts
+new file mode 100644
+index 0000000..f282efa
+--- /dev/null
++++ b/server/src/changes/changeService.ts
+@@ -0,0 +1,86 @@
++import { STATUSES, type Status, type Ticket, type TicketChange, type TicketPatch, type TicketStep } from '../../../shared/types.ts';
++import { validateCommentInput } from '../../../shared/validation.ts';
++import { AppError, UnauthenticatedError, ValidationError } from '../errors.ts';
++import type { Repositories } from '../repositories/types.ts';
++import type { Services } from '../services/index.ts';
++
++const LABEL = /^[a-z0-9-]{1,24}$/;
++
++export interface ChangeService {
++  /** Makes the change, or, when one with this id was made already, says how that went. */
++  put(id: string, raw: unknown, userId: string | null): TicketChange;
++}
++
++type Fields = Record<string, string>;
++
++function text(value: unknown): string {
++  return typeof value === 'string' ? value.trim() : '';
++}
++
++function readSteps(raw: Record<string, unknown>, errors: Fields): TicketStep[] {
++  const steps: TicketStep[] = [];
++  if (text(raw.comment) !== '') {
++    const comment = validateCommentInput({ body: raw.comment });
++    if (comment.ok) steps.push({ do: 'comment', body: comment.value.body });
++    else errors.comment = comment.errors.body;
++  }
++  if (raw.assigneeId !== undefined) steps.push({ do: 'assign', assigneeId: raw.assigneeId as string | null });
++  if (STATUSES.includes(raw.status as Status)) steps.push({ do: 'move', status: raw.status as Status });
++  // Off before on: a full ticket has room again for the new one.
++  for (const [field, step] of [['removeLabel', 'unlabel'], ['addLabel', 'label']] as const) {
++    const label = text(raw[field]);
++    if (label === '') continue;
++    if (LABEL.test(label)) steps.push({ do: step, label });
++    else errors[field] = 'Use up to 24 small letters, digits and hyphens.';
++  }
++  return steps;
++}
++
++/** Everything but the comment as one edit, so that a ticket's history reads as it does after a single save. */
++function toPatch(ticket: Ticket, steps: TicketStep[]): TicketPatch {
++  const patch: TicketPatch = {};
++  for (const step of steps) {
++    if (step.do === 'assign') patch.assigneeId = step.assigneeId;
++    if (step.do === 'move') patch.status = step.status;
++    if (step.do === 'unlabel') patch.labels = (patch.labels ?? ticket.labels).filter((label) => label !== step.label);
++    if (step.do === 'label') patch.labels = [...new Set([...(patch.labels ?? ticket.labels), step.label])];
++  }
++  return patch;
++}
++
++export function createChangeService(repos: Repositories, { tickets, comments }: Pick<Services, 'tickets' | 'comments'>): ChangeService {
++  function changeOne(ticketId: number, steps: TicketStep[], authorId: string): string | null {
++    try {
++      const patch = toPatch(tickets.get(ticketId), steps);
++      const save = tickets.prepare(ticketId, patch, authorId);
++      for (const step of steps) if (step.do === 'comment') comments.add(ticketId, { body: step.body }, authorId);
++      if (Object.keys(patch).length > 0) save();
++      return null;
++    } catch (error) {
++      if (!(error instanceof AppError)) throw error;
++      return error.fields ? Object.values(error.fields).join(' ') : error.message;
++    }
++  }
++
++  return {
++    put(id, raw, userId) {
++      if (!userId || !repos.users.findById(userId)) throw new UnauthenticatedError();
++      const made = repos.changes.find(id);
++      if (made) return made;
++
++      const input = (raw ?? {}) as Record<string, unknown>;
++      const errors: Fields = {};
++      const steps = readSteps(input, errors);
++      const ids = Array.isArray(input.ticketIds) ? input.ticketIds.filter((ticketId) => Number.isInteger(ticketId)) : [];
++      if (ids.length === 0) errors.ticketIds = 'Select a ticket first.';
++      if (steps.length === 0 && Object.keys(errors).length === 0) errors.steps = 'Fill in at least one field.';
++      if (Object.keys(errors).length > 0) throw new ValidationError(errors);
++
++      const outcomes = [...new Set(ids as number[])].map((ticketId) => {
++        const problem = changeOne(ticketId, steps, userId);
++        return { ticketId, title: repos.tickets.findById(ticketId)?.title ?? '', problem };
++      });
++      return repos.changes.insert({ id, authorId: userId, steps, outcomes });
++    },
++  };
++}
+diff --git a/server/src/repositories/memory/changeRepository.ts b/server/src/repositories/memory/changeRepository.ts
+new file mode 100644
+index 0000000..53ef046
+--- /dev/null
++++ b/server/src/repositories/memory/changeRepository.ts
+@@ -0,0 +1,15 @@
++import type { ChangeRepository } from '../types.ts';
++import type { MemoryDb } from './db.ts';
++
++export function createChangeRepository(db: MemoryDb): ChangeRepository {
++  return {
++    find(id) {
++      const change = db.changes.get(id);
++      return change ? structuredClone(change) : undefined;
++    },
++    insert(change) {
++      db.changes.set(change.id, structuredClone(change));
++      return change;
++    },
++  };
++}
+diff --git a/server/src/repositories/memory/db.ts b/server/src/repositories/memory/db.ts
+index 9de8b7e..51c387f 100644
+--- a/server/src/repositories/memory/db.ts
++++ b/server/src/repositories/memory/db.ts
+@@ -1,4 +1,4 @@
+-import type { ActivityEvent, Comment, OutboxEmail, Ticket, TimeEntry, User } from '../../../../shared/types.ts';
++import type { ActivityEvent, Comment, OutboxEmail, Ticket, TicketChange, TimeEntry, User } from '../../../../shared/types.ts';
+ 
+ /** The in-memory tables behind the repositories. One per app instance. */
+ export interface MemoryDb {
+@@ -8,6 +8,8 @@ export interface MemoryDb {
+   activity: Map<number, ActivityEvent>;
+   timeEntries: Map<number, TimeEntry>;
+   outbox: Map<number, OutboxEmail>;
++  /** Changes to many tickets at once, by the id their author gave them. */
++  changes: Map<string, TicketChange>;
+   sequences: { ticket: number; comment: number; activity: number; timeEntry: number; email: number };
+ }
+ 
+@@ -19,6 +21,7 @@ export function createMemoryDb(): MemoryDb {
+     activity: new Map(),
+     timeEntries: new Map(),
+     outbox: new Map(),
++    changes: new Map(),
+     sequences: { ticket: 0, comment: 0, activity: 0, timeEntry: 0, email: 0 },
+   };
+ }
+diff --git a/server/src/repositories/memory/index.ts b/server/src/repositories/memory/index.ts
+index 73391fd..0c53870 100644
+--- a/server/src/repositories/memory/index.ts
++++ b/server/src/repositories/memory/index.ts
+@@ -1,5 +1,6 @@
+ import type { Repositories } from '../types.ts';
+ import { createActivityRepository } from './activityRepository.ts';
++import { createChangeRepository } from './changeRepository.ts';
+ import { createCommentRepository } from './commentRepository.ts';
+ import { createMemoryDb, type MemoryDb } from './db.ts';
+ import { createOutboxRepository } from './outboxRepository.ts';
+@@ -16,5 +17,6 @@ export function createMemoryRepositories(db: MemoryDb = createMemoryDb()): Repos
+     activity: createActivityRepository(db),
+     time: createTimeEntryRepository(db),
+     outbox: createOutboxRepository(db),
++    changes: createChangeRepository(db),
+   };
+ }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..4a32373 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,5 +1,5 @@
+ import type { SortKey } from '../../../shared/query.ts';
+-import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
++import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TicketChange, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+   status?: Status;
+@@ -48,6 +48,11 @@ export interface OutboxRepository {
+   list(filter?: { ticketId?: number }): OutboxEmail[];
+ }
+ 
++export interface ChangeRepository {
++  find(id: string): TicketChange | undefined;
++  insert(change: TicketChange): TicketChange;
++}
++
+ export interface Repositories {
+   tickets: TicketRepository;
+   comments: CommentRepository;
+@@ -55,4 +60,5 @@ export interface Repositories {
+   activity: ActivityRepository;
+   time: TimeEntryRepository;
+   outbox: OutboxRepository;
++  changes: ChangeRepository;
+ }
+diff --git a/server/src/routes/changes.ts b/server/src/routes/changes.ts
+new file mode 100644
+index 0000000..b6e04b4
+--- /dev/null
++++ b/server/src/routes/changes.ts
+@@ -0,0 +1,9 @@
++import type { ChangeService } from '../changes/changeService.ts';
++import type { Router } from '../http/router.ts';
++
++export function registerChangeRoutes(router: Router, changes: ChangeService): void {
++  // PUT: the page names the change, so sending it again cannot make it twice.
++  router.put('/api/changes/:id', async ({ params, body, userId }) => {
++    return { body: changes.put(params.id, await body(), userId) };
++  });
++}
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..673fdc3 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -15,6 +15,8 @@ export interface TicketService {
+   get(id: number): Ticket;
+   create(raw: unknown, actorId?: string | null): Ticket;
+   update(id: number, raw: unknown, actorId?: string | null): Ticket;
++  /** Checks a change and gives back what saves it, for a caller that has something to do in between. */
++  prepare(id: number, raw: unknown, actorId?: string | null): () => Ticket;
+ }
+ 
+ export function createTicketService(repos: Repositories, clock: Clock, bus: EventBus): TicketService {
+@@ -71,6 +73,10 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+     },
+ 
+     update(id, raw, actorId = null) {
++      return this.prepare(id, raw, actorId)();
++    },
++
++    prepare(id, raw, actorId = null) {
+       const result = validateTicketPatch(raw);
+       if (!result.ok) throw new ValidationError(result.errors);
+       const patch = result.value;
+@@ -98,9 +104,11 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         if (!isDone(patch.status)) next.resolvedAt = null;
+       }
+ 
+-      const saved = repos.tickets.update(next);
+-      bus.publish({ type: 'ticket.updated', before: ticket, after: saved, actorId: actor(actorId) });
+-      return saved;
++      return () => {
++        const saved = repos.tickets.update(next);
++        bus.publish({ type: 'ticket.updated', before: ticket, after: saved, actorId: actor(actorId) });
++        return saved;
++      };
+     },
+   };
+ }
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..51560d8 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -66,6 +66,22 @@ export interface TicketPatch {
+   status?: Status;
+ }
+ 
++/** What to do to each of many tickets, in this order. */
++export type TicketStep =
++  | { do: 'comment'; body: string }
++  | { do: 'assign'; assigneeId: string | null }
++  | { do: 'move'; status: Status }
++  | { do: 'label'; label: string }
++  | { do: 'unlabel'; label: string };
++
++/** One change to many tickets, kept under the id its author gave it. */
++export interface TicketChange {
++  id: string;
++  authorId: string;
++  steps: TicketStep[];
++  outcomes: Array<{ ticketId: number; title: string; problem: string | null }>;
++}
++
+ export interface CommentInput {
+   body: string;
+ }
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 1d2cdf0..8857239 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -2,6 +2,7 @@ import { ApiProvider } from './api/ApiContext.tsx';
+ import type { ApiClient } from './api/client.ts';
+ import { Layout } from './components/Layout.tsx';
+ import { ClockProvider, type Now } from './hooks/useClock.tsx';
++import { SelectionProvider } from './hooks/useSelection.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
+@@ -51,9 +52,11 @@ export function App({ client, initialPath = '/tickets', clock = systemNow, syncW
+       <ClockProvider value={clock}>
+         <UsersProvider>
+           <RouterProvider initialPath={initialPath} syncWithBrowser={syncWithBrowser}>
+-            <Layout>
+-              <Routes />
+-            </Layout>
++            <SelectionProvider>
++              <Layout>
++                <Routes />
++              </Layout>
++            </SelectionProvider>
+           </RouterProvider>
+         </UsersProvider>
+       </ClockProvider>
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..c1947b2 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -8,8 +8,10 @@ import type {
+   OutboxEmail,
+   Page,
+   PortalTicket,
++  Status,
+   Summary,
+   Ticket,
++  TicketChange,
+   TicketInput,
+   TicketPatch,
+   TicketSummary,
+@@ -42,12 +44,23 @@ export interface ApiClientOptions {
+   fetch?: typeof fetch;
+ }
+ 
++export interface ChangeInput {
++  ticketIds: number[];
++  assigneeId?: string | null;
++  status?: Status;
++  addLabel?: string;
++  removeLabel?: string;
++  comment?: string;
++}
++
+ export interface ApiClient {
+   readonly userId: string | null;
+   listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
++  /** Makes a change to many tickets; `id` names it, so sending it again is safe. */
++  putChange(id: string, change: ChangeInput): Promise<TicketChange>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+   listActivity(ticketId: number): Promise<ActivityEvent[]>;
+@@ -119,6 +132,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
++    putChange: (id, change) => request('PUT', `/api/changes/${encodeURIComponent(id)}`, change),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+     listActivity: (ticketId) => request('GET', `/api/tickets/${ticketId}/activity`),
+diff --git a/web/src/components/ChangePanel.tsx b/web/src/components/ChangePanel.tsx
+new file mode 100644
+index 0000000..57a4c64
+--- /dev/null
++++ b/web/src/components/ChangePanel.tsx
+@@ -0,0 +1,97 @@
++import { useState } from 'react';
++import { UNASSIGNED } from '../../../shared/query.ts';
++import { STATUS_LABELS } from '../../../shared/status.ts';
++import { STATUSES, type Status, type TicketChange } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError, type ChangeInput } from '../api/client.ts';
++import { useSelection } from '../hooks/useSelection.tsx';
++import { useUsers } from '../hooks/useUsers.tsx';
++import { ErrorMessage } from './ErrorMessage.tsx';
++import { FormField } from './FormField.tsx';
++
++type Draft = Record<'assigneeId' | 'status' | 'addLabel' | 'removeLabel' | 'comment', string>;
++
++const BLANK: Draft = { assigneeId: '', status: '', addLabel: '', removeLabel: '', comment: '' };
++
++/** Everything the selected tickets can be given in one go. */
++export function ChangePanel({ onDone }: { onDone(change: TicketChange): void }) {
++  const api = useApi();
++  const selection = useSelection();
++  const { activeUsers } = useUsers();
++  const [draft, setDraft] = useState(BLANK);
++  // A new name with every edit; the same one as long as the same thing is sent.
++  const [changeId, setChangeId] = useState<{ of: string; id: string }>();
++  const [state, setState] = useState<{ busy: boolean; error?: ApiError }>({ busy: false });
++
++  function field(name: keyof Draft) {
++    return { value: draft[name], onChange: (event: { target: { value: string } }) => setDraft({ ...draft, [name]: event.target.value }) };
++  }
++
++  async function send() {
++    const input: ChangeInput = { ticketIds: [...selection.ids] };
++    if (draft.assigneeId) input.assigneeId = draft.assigneeId === UNASSIGNED ? null : draft.assigneeId;
++    if (draft.status) input.status = draft.status as Status;
++    if (draft.addLabel) input.addLabel = draft.addLabel;
++    if (draft.removeLabel) input.removeLabel = draft.removeLabel;
++    if (draft.comment) input.comment = draft.comment;
++    const of = JSON.stringify(input);
++    const id = changeId?.of === of ? changeId.id : crypto.randomUUID();
++    setChangeId({ of, id });
++    setState({ busy: true });
++    try {
++      const change = await api.putChange(id, input);
++      setChangeId(undefined);
++      setDraft(BLANK);
++      setState({ busy: false });
++      onDone(change);
++    } catch (error) {
++      setState({ busy: false, error: error as ApiError });
++    }
++  }
++
++  const problems = state.error instanceof ApiError ? state.error.fields : {};
++  const general = problems.steps ?? problems.ticketIds;
++  return (
++    <fieldset className="change-panel" disabled={state.busy}>
++      <legend>Change them together</legend>
++      <FormField label="Comment" error={problems.comment}>
++        {(control) => <textarea {...control} rows={2} {...field('comment')} />}
++      </FormField>
++      <FormField label="New assignee" error={problems.assigneeId}>
++        {(control) => (
++          <select {...control} {...field('assigneeId')}>
++            <option value="">As it is</option>
++            <option value={UNASSIGNED}>Unassigned</option>
++            {activeUsers.map(({ id, name }) => (
++              <option key={id} value={id}>
++                {name}
++              </option>
++            ))}
++          </select>
++        )}
++      </FormField>
++      <FormField label="New status" error={problems.status}>
++        {(control) => (
++          <select {...control} {...field('status')}>
++            <option value="">As it is</option>
++            {STATUSES.map((status) => (
++              <option key={status} value={status}>
++                {STATUS_LABELS[status]}
++              </option>
++            ))}
++          </select>
++        )}
++      </FormField>
++      <FormField label="Add label" error={problems.addLabel}>
++        {(control) => <input {...control} {...field('addLabel')} />}
++      </FormField>
++      <FormField label="Remove label" error={problems.removeLabel}>
++        {(control) => <input {...control} {...field('removeLabel')} />}
++      </FormField>
++      {general ? <p className="error" role="alert">{general}</p> : state.error && Object.keys(problems).length === 0 && <ErrorMessage error={state.error} />}
++      <button type="button" onClick={send}>
++        Change tickets
++      </button>
++    </fieldset>
++  );
++}
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..a23a563 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -1,6 +1,7 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
++import { useSelection } from '../hooks/useSelection.tsx';
+ import { Link } from '../router.tsx';
+ import { LabelList } from './LabelList.tsx';
+ import { PriorityBadge } from './PriorityBadge.tsx';
+@@ -8,9 +9,18 @@ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
+ export function TicketRow({ ticket }: { ticket: TicketSummary }) {
++  const selection = useSelection();
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+     <tr>
++      <td>
++        <input
++          type="checkbox"
++          checked={selection.has(ticket.id)}
++          onChange={() => (selection.has(ticket.id) ? selection.drop([ticket.id]) : selection.add([ticket.id]))}
++          aria-label={`Ticket ${ticket.id}`}
++        />
++      </td>
+       <td className="ticket-title">
+         <Link to={`/tickets/${ticket.id}`}>{ticket.title}</Link>
+         <LabelList labels={ticket.labels} />
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..d9d87f6 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -1,11 +1,18 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
++import { useSelection } from '../hooks/useSelection.tsx';
+ import { TicketRow } from './TicketRow.tsx';
+ 
+ export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
++  const selection = useSelection();
++  const ids = tickets.map((ticket) => ticket.id);
++  const all = ids.every(selection.has);
+   return (
+     <table className="tickets" aria-label="Tickets">
+       <thead>
+         <tr>
++          <th>
++            <input type="checkbox" checked={all} onChange={() => (all ? selection.drop(ids) : selection.add(ids))} aria-label="All tickets on this page" />
++          </th>
+           <th scope="col">Title</th>
+           <th scope="col">Status</th>
+           <th scope="col">Priority</th>
+diff --git a/web/src/hooks/useSelection.tsx b/web/src/hooks/useSelection.tsx
+new file mode 100644
+index 0000000..afcd5b9
+--- /dev/null
++++ b/web/src/hooks/useSelection.tsx
+@@ -0,0 +1,46 @@
++import { createContext, useContext, useMemo, useReducer, type ReactNode } from 'react';
++
++type Action = { type: 'add' | 'drop'; ids: number[] } | { type: 'clear' };
++
++interface Selection {
++  ids: readonly number[];
++  has(id: number): boolean;
++  add(ids: number[]): void;
++  drop(ids: number[]): void;
++  clear(): void;
++}
++
++function reduce(ids: readonly number[], action: Action): readonly number[] {
++  switch (action.type) {
++    case 'add':
++      return [...new Set([...ids, ...action.ids])];
++    case 'drop':
++      return ids.filter((id) => !action.ids.includes(id));
++    case 'clear':
++      return [];
++  }
++}
++
++const SelectionContext = createContext<Selection | null>(null);
++
++/** The tickets someone has picked, above the pages: they last while tickets are looked for, or looked at. */
++export function SelectionProvider({ children }: { children: ReactNode }) {
++  const [ids, dispatch] = useReducer(reduce, []);
++  const value = useMemo<Selection>(
++    () => ({
++      ids,
++      has: (id) => ids.includes(id),
++      add: (more) => dispatch({ type: 'add', ids: more }),
++      drop: (some) => dispatch({ type: 'drop', ids: some }),
++      clear: () => dispatch({ type: 'clear' }),
++    }),
++    [ids],
++  );
++  return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
++}
++
++export function useSelection(): Selection {
++  const value = useContext(SelectionContext);
++  if (!value) throw new Error('useSelection must be used inside <SelectionProvider>');
++  return value;
++}
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..fc0cb63 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -1,18 +1,49 @@
+ import { useState } from 'react';
+-import { DEFAULT_PAGE_SIZE, type TicketQuery } from '../../../shared/query.ts';
++import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type TicketQuery } from '../../../shared/query.ts';
++import type { TicketChange } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
++import { ChangePanel } from '../components/ChangePanel.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { Pagination } from '../components/Pagination.tsx';
+ import { TicketFilters } from '../components/TicketFilters.tsx';
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { useSelection } from '../hooks/useSelection.tsx';
++import { plural } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ 
+ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+-  const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  const selection = useSelection();
++  const [last, setLast] = useState<TicketChange>();
++  const [failure, setFailure] = useState<unknown>();
++
++  /** The page asked for, or the last one when there are no longer that many. */
++  async function load() {
++    const asked = await api.listTickets(query);
++    if (asked.items.length > 0 || asked.total === 0) return asked;
++    return api.listTickets({ ...query, page: Math.ceil(asked.total / asked.pageSize) });
++  }
++  const tickets = useAsync(load, JSON.stringify(query));
++
++  async function takeAll(total: number) {
++    setFailure(undefined);
++    try {
++      const pages = Array.from({ length: Math.ceil(total / MAX_PAGE_SIZE) }, (_, i) => api.listTickets({ ...query, page: i + 1, pageSize: MAX_PAGE_SIZE }));
++      selection.add((await Promise.all(pages)).flatMap(({ items }) => items.map(({ id }) => id)));
++    } catch (error) {
++      setFailure(error);
++    }
++  }
++
++  function done(change: TicketChange) {
++    setLast(change);
++    selection.drop(change.outcomes.filter(({ problem }) => problem === null).map(({ ticketId }) => ticketId));
++    tickets.reload();
++  }
++  const refused = last?.outcomes.filter(({ problem }) => problem !== null) ?? [];
+ 
+   return (
+     <section className="ticket-list">
+@@ -34,6 +65,11 @@ export function TicketListPage() {
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+ 
+       {tickets.data && tickets.data.items.length === 0 && <p className="empty">No tickets match these filters.</p>}
++      {tickets.data && tickets.data.total > 0 && (
++        <button type="button" onClick={() => takeAll(tickets.data!.total)}>
++          Select all {plural(tickets.data.total, 'ticket', 'tickets')}
++        </button>
++      )}
+       {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} />}
+       {tickets.data && (
+         <Pagination
+@@ -43,6 +79,34 @@ export function TicketListPage() {
+           onChange={(page) => setQuery((current) => ({ ...current, page }))}
+         />
+       )}
++
++      {last && <p role="status">{plural(last.outcomes.length - refused.length, 'ticket', 'tickets')} changed</p>}
++      {refused.length > 0 && (
++        <table>
++          <caption>Not changed</caption>
++          <tbody>
++            {refused.map(({ ticketId, title, problem }) => (
++              <tr key={ticketId}>
++                <td>
++                  #{ticketId} {title}: {problem}
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      )}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      {selection.ids.length > 0 && (
++        <>
++          <p>
++            {plural(selection.ids.length, 'ticket', 'tickets')} selected{' '}
++            <button type="button" onClick={selection.clear}>
++              Clear selection
++            </button>
++          </p>
++          <ChangePanel onDone={done} />
++        </>
++      )}
+     </section>
+   );
+ }
