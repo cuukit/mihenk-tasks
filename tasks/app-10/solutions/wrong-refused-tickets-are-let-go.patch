@@ -1,0 +1,770 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 3412366..3e9902a 100644
+--- a/README.md
++++ b/README.md
+@@ -70,6 +70,7 @@ All bodies are JSON. Errors look like this:
+ | --- | --- |
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+ | `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `labels` → 201 |
++| `POST /api/tickets/bulk` | one change to many tickets: `ticketIds`, a `key`, and any of `assigneeId`, `status`, `addLabel`, `removeLabel`, `comment` → `{ "changed": [...], "refused": [...] }`; sent again under the same `key`, it is not made again |
+ | `GET /api/tickets/:id` | one ticket |
+ | `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+diff --git a/server/src/routes/tickets.ts b/server/src/routes/tickets.ts
+index 5e60fa5..d2058cb 100644
+--- a/server/src/routes/tickets.ts
++++ b/server/src/routes/tickets.ts
+@@ -16,6 +16,10 @@ export function registerTicketRoutes(router: Router, services: Services, repos:
+     return { status: 201, body: services.tickets.create(await body(), userId) };
+   });
+ 
++  router.post('/api/tickets/bulk', async ({ body, userId }) => {
++    return { body: services.bulk.apply(await body(), userId) };
++  });
++
+   router.get('/api/tickets/:id', ({ params }) => {
+     return { body: services.tickets.get(ticketIdParam(params.id)) };
+   });
+diff --git a/server/src/services/bulkService.ts b/server/src/services/bulkService.ts
+new file mode 100644
+index 0000000..66e0473
+--- /dev/null
++++ b/server/src/services/bulkService.ts
+@@ -0,0 +1,69 @@
++import type { BulkChange, BulkResult, Ticket, TicketPatch } from '../../../shared/types.ts';
++import { validateBulkChange } from '../../../shared/validation.ts';
++import { AppError, UnauthenticatedError, ValidationError } from '../errors.ts';
++import type { Repositories } from '../repositories/types.ts';
++import type { CommentService } from './commentService.ts';
++import type { TicketService } from './ticketService.ts';
++
++/** A change is sent again within minutes, so only the latest ones are remembered. */
++const REMEMBERED = 500;
++
++export interface BulkService {
++  /** Makes one change to each ticket as if it were made there; a ticket that cannot take all of it stays as it is. */
++  apply(raw: unknown, userId: string | null): BulkResult;
++}
++
++export function createBulkService(repos: Repositories, tickets: TicketService, comments: CommentService): BulkService {
++  const results = new Map<string, BulkResult>();
++
++  function patchFor(ticket: Ticket, change: BulkChange): TicketPatch {
++    const patch: TicketPatch = {};
++    if (change.assigneeId !== undefined) patch.assigneeId = change.assigneeId;
++    if (change.status !== undefined) patch.status = change.status;
++    if (change.addLabel !== undefined || change.removeLabel !== undefined) {
++      const labels = ticket.labels.filter((label) => label !== change.removeLabel);
++      if (change.addLabel !== undefined && !labels.includes(change.addLabel)) labels.push(change.addLabel);
++      patch.labels = labels;
++    }
++    return patch;
++  }
++
++  function changeOne(id: number, change: BulkChange, userId: string): void {
++    const patch = patchFor(tickets.get(id), change);
++    // Before the comment goes out: a ticket that is refused gets none.
++    tickets.checkUpdate(id, patch);
++    // The email that says it is resolved quotes the latest comment, so that comes first.
++    if (change.comment !== undefined) comments.add(id, { body: change.comment }, userId);
++    if (Object.keys(patch).length > 0) tickets.update(id, patch, userId);
++  }
++
++  function reason(error: AppError): string {
++    return Object.values(error.fields ?? {}).join(' ') || error.message;
++  }
++
++  return {
++    apply(raw, userId) {
++      if (!userId || !repos.users.findById(userId)) throw new UnauthenticatedError();
++      const valid = validateBulkChange(raw);
++      if (!valid.ok) throw new ValidationError(valid.errors);
++      const change = valid.value;
++      const key = `${userId} ${change.key}`;
++      const known = results.get(key);
++      if (known) return known;
++
++      const result: BulkResult = { changed: [], refused: [] };
++      for (const id of change.ticketIds) {
++        try {
++          changeOne(id, change, userId);
++          result.changed.push(id);
++        } catch (error) {
++          if (!(error instanceof AppError)) throw error;
++          result.refused.push({ ticketId: id, title: repos.tickets.findById(id)?.title ?? '', reason: reason(error) });
++        }
++      }
++      results.set(key, result);
++      if (results.size > REMEMBERED) results.delete(results.keys().next().value!);
++      return result;
++    },
++  };
++}
+diff --git a/server/src/services/index.ts b/server/src/services/index.ts
+index d513762..a4866f5 100644
+--- a/server/src/services/index.ts
++++ b/server/src/services/index.ts
+@@ -1,6 +1,7 @@
+ import type { Clock } from '../clock.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
++import { createBulkService, type BulkService } from './bulkService.ts';
+ import { createCommentService, type CommentService } from './commentService.ts';
+ import { createSummaryService, type SummaryService } from './summaryService.ts';
+ import { createTicketService, type TicketService } from './ticketService.ts';
+@@ -9,6 +10,7 @@ import { createUserService, type UserService } from './userService.ts';
+ 
+ export interface Services {
+   tickets: TicketService;
++  bulk: BulkService;
+   comments: CommentService;
+   time: TimeService;
+   users: UserService;
+@@ -16,9 +18,12 @@ export interface Services {
+ }
+ 
+ export function createServices(repos: Repositories, clock: Clock, bus: EventBus): Services {
++  const tickets = createTicketService(repos, clock, bus);
++  const comments = createCommentService(repos, clock, bus);
+   return {
+-    tickets: createTicketService(repos, clock, bus),
+-    comments: createCommentService(repos, clock, bus),
++    tickets,
++    bulk: createBulkService(repos, tickets, comments),
++    comments,
+     time: createTimeService(repos, clock, bus),
+     users: createUserService(repos),
+     summary: createSummaryService(repos, clock, bus),
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..5941683 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -15,6 +15,8 @@ export interface TicketService {
+   get(id: number): Ticket;
+   create(raw: unknown, actorId?: string | null): Ticket;
+   update(id: number, raw: unknown, actorId?: string | null): Ticket;
++  /** Throws what `update` would throw, and changes nothing. */
++  checkUpdate(id: number, raw: unknown): void;
+ }
+ 
+ export function createTicketService(repos: Repositories, clock: Clock, bus: EventBus): TicketService {
+@@ -36,6 +38,37 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+     return actorId && repos.users.findById(actorId) ? actorId : null;
+   }
+ 
++  /** The ticket before and after a patch; throws when the patch is not possible. */
++  function patched(id: number, raw: unknown): { ticket: Ticket; next: Ticket } {
++    const result = validateTicketPatch(raw);
++    if (!result.ok) throw new ValidationError(result.errors);
++    const patch = result.value;
++    const ticket = requireTicket(id);
++    checkAssignee(patch.assigneeId);
++
++    const now = clock.now().toISOString();
++    const next: Ticket = { ...ticket, updatedAt: now };
++    if (patch.title !== undefined) next.title = patch.title;
++    if (patch.description !== undefined) next.description = patch.description;
++    if (patch.requester !== undefined) next.requester = patch.requester;
++    // The SLA target stays as it was set at creation (CONTRIBUTING.md, "SLA rules").
++    if (patch.priority !== undefined) next.priority = patch.priority;
++    if (patch.assigneeId !== undefined) next.assigneeId = patch.assigneeId;
++    if (patch.labels !== undefined) next.labels = normalizeLabels(patch.labels);
++
++    if (patch.status !== undefined && patch.status !== ticket.status) {
++      if (!canTransition(ticket.status, patch.status)) {
++        throw new TransitionError(
++          `A ticket that is ${STATUS_LABELS[ticket.status].toLowerCase()} cannot be moved to ${STATUS_LABELS[patch.status].toLowerCase()}.`,
++        );
++      }
++      next.status = patch.status;
++      if (isDone(patch.status) && !isDone(ticket.status)) next.resolvedAt = now;
++      if (!isDone(patch.status)) next.resolvedAt = null;
++    }
++    return { ticket, next };
++  }
++
+   return {
+     list(query) {
+       const { page, pageSize, sort, ...filter } = query;
+@@ -70,34 +103,12 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       return ticket;
+     },
+ 
+-    update(id, raw, actorId = null) {
+-      const result = validateTicketPatch(raw);
+-      if (!result.ok) throw new ValidationError(result.errors);
+-      const patch = result.value;
+-      const ticket = requireTicket(id);
+-      checkAssignee(patch.assigneeId);
+-
+-      const now = clock.now().toISOString();
+-      const next: Ticket = { ...ticket, updatedAt: now };
+-      if (patch.title !== undefined) next.title = patch.title;
+-      if (patch.description !== undefined) next.description = patch.description;
+-      if (patch.requester !== undefined) next.requester = patch.requester;
+-      // The SLA target stays as it was set at creation (CONTRIBUTING.md, "SLA rules").
+-      if (patch.priority !== undefined) next.priority = patch.priority;
+-      if (patch.assigneeId !== undefined) next.assigneeId = patch.assigneeId;
+-      if (patch.labels !== undefined) next.labels = normalizeLabels(patch.labels);
+-
+-      if (patch.status !== undefined && patch.status !== ticket.status) {
+-        if (!canTransition(ticket.status, patch.status)) {
+-          throw new TransitionError(
+-            `A ticket that is ${STATUS_LABELS[ticket.status].toLowerCase()} cannot be moved to ${STATUS_LABELS[patch.status].toLowerCase()}.`,
+-          );
+-        }
+-        next.status = patch.status;
+-        if (isDone(patch.status) && !isDone(ticket.status)) next.resolvedAt = now;
+-        if (!isDone(patch.status)) next.resolvedAt = null;
+-      }
++    checkUpdate(id, raw) {
++      patched(id, raw);
++    },
+ 
++    update(id, raw, actorId = null) {
++      const { ticket, next } = patched(id, raw);
+       const saved = repos.tickets.update(next);
+       bus.publish({ type: 'ticket.updated', before: ticket, after: saved, actorId: actor(actorId) });
+       return saved;
+diff --git a/server/test/bulk.api.test.ts b/server/test/bulk.api.test.ts
+new file mode 100644
+index 0000000..8e66f43
+--- /dev/null
++++ b/server/test/bulk.api.test.ts
+@@ -0,0 +1,53 @@
++import assert from 'node:assert/strict';
++import { afterEach, beforeEach, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++describe('changing many tickets', () => {
++  let api: TestApi;
++
++  beforeEach(async () => {
++    api = await startApi();
++  });
++
++  afterEach(async () => {
++    await api.close();
++  });
++
++  const ticket = async (fields: Record<string, unknown> = {}): Promise<number> =>
++    (await api.request('POST', '/api/tickets', { ...validTicket, ...fields })).body.id;
++  const change = (body: Record<string, unknown>) => api.request('POST', '/api/tickets/bulk', body, { 'X-User-Id': 'u1' });
++  const outbox = async (id: number) => (await api.request('GET', `/api/outbox?ticketId=${id}`)).body;
++
++  it('makes one change to each ticket and leaves the rest of it alone', async () => {
++    const ids = [await ticket({ labels: ['vpn', 'network'] }), await ticket({ labels: [], assigneeId: 'u2' })];
++    const res = await change({ ticketIds: ids, addLabel: 'outage', removeLabel: 'vpn', key: 'a' });
++    assert.deepEqual(res.body, { changed: ids, refused: [] });
++    const [first, second] = await Promise.all(ids.map(async (id) => (await api.request('GET', `/api/tickets/${id}`)).body));
++    assert.deepEqual([first.labels, second.labels, second.assigneeId], [['network', 'outage'], ['outage'], 'u2']);
++  });
++
++  it('leaves a ticket that cannot take all of it as it was, without the comment', async () => {
++    const [open, closed] = [await ticket(), await ticket()];
++    await api.request('PATCH', `/api/tickets/${closed}`, { status: 'closed' });
++    const res = await change({ ticketIds: [closed, open], status: 'in_progress', comment: 'On it.', key: 'a' });
++    assert.deepEqual(res.body.changed, [open]);
++    assert.equal(res.body.refused[0].reason, 'A ticket that is closed cannot be moved to in progress.');
++    assert.deepEqual((await api.request('GET', `/api/tickets/${closed}/comments`)).body, []);
++  });
++
++  it('quotes its comment when it resolves, and is not made twice under one key', async () => {
++    const id = await ticket();
++    const body = { ticketIds: [id], status: 'resolved', comment: 'The VPN works again.', key: 'a' };
++    const first = await change(body);
++    assert.deepEqual((await change(body)).body, first.body);
++    const emails = await outbox(id);
++    assert.equal(emails.length, 2);
++    assert.match(emails[0].body, /The VPN works again\.$/);
++  });
++
++  it('needs something to change', async () => {
++    const res = await change({ ticketIds: [await ticket()], key: 'a' });
++    assert.equal(res.status, 400);
++    assert.equal(res.body.error.fields.change, 'Choose what to change.');
++  });
++});
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..4868048 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -66,6 +66,29 @@ export interface TicketPatch {
+   status?: Status;
+ }
+ 
++/** One change to many tickets. What is left out stays on each ticket as it is. */
++export interface BulkChange {
++  ticketIds: number[];
++  assigneeId?: string | null;
++  status?: Status;
++  addLabel?: string;
++  removeLabel?: string;
++  comment?: string;
++  /** Names this change: sent again under the same key, it is not made again. */
++  key: string;
++}
++
++export interface BulkRefusal {
++  ticketId: number;
++  title: string;
++  reason: string;
++}
++
++export interface BulkResult {
++  changed: number[];
++  refused: BulkRefusal[];
++}
++
+ export interface CommentInput {
+   body: string;
+ }
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..89c2110 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -1,7 +1,7 @@
+ // Validation rules shared by the API and the forms. Messages are shown to people as they are.
+ import { PRIORITIES, STATUSES } from './types.ts';
+ import { parseDuration } from './duration.ts';
+-import type { CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
++import type { BulkChange, CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
+ 
+ export type FieldErrors = Record<string, string>;
+ 
+@@ -38,6 +38,10 @@ export const MESSAGES = {
+   date: 'Enter the date as YYYY-MM-DD.',
+   noteLength: `Note must be at most ${LIMITS.noteMax} characters.`,
+   active: 'Active must be true or false.',
++  bulkTickets: 'Choose at least one ticket.',
++  bulkKey: 'A change needs a key.',
++  bulkNothing: 'Choose what to change.',
++  label: 'A label is 1 to 24 small letters, digits or hyphens.',
+ } as const;
+ 
+ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+@@ -189,3 +193,35 @@ export function validateUserPatch(raw: unknown): ValidationResult<UserPatch> {
+   if (raw.active !== undefined && typeof raw.active !== 'boolean') return { ok: false, errors: { active: MESSAGES.active } };
+   return { ok: true, value: raw.active === undefined ? {} : { active: raw.active } };
+ }
++
++const LABEL = /^[a-z0-9-]{1,24}$/;
++
++/** The label as it is stored, or undefined when it cannot be one. */
++function readLabel(value: unknown): string | undefined {
++  const label = typeof value === 'string' ? value.trim() : '';
++  return LABEL.test(label) ? label : undefined;
++}
++
++export function validateBulkChange(raw: unknown): ValidationResult<BulkChange> {
++  if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
++  const errors = run(raw, { assigneeId: checkAssignee, status: checkStatus }, []);
++  const { ticketIds, key } = raw;
++  if (!Array.isArray(ticketIds) || ticketIds.length === 0 || !ticketIds.every(Number.isInteger)) errors.ticketIds = MESSAGES.bulkTickets;
++  if (typeof key !== 'string' || key === '') errors.key = MESSAGES.bulkKey;
++  const change: BulkChange = { ticketIds: Array.isArray(ticketIds) ? [...new Set(ticketIds as number[])] : [], key: key as string };
++  if (raw.assigneeId !== undefined) change.assigneeId = raw.assigneeId as string | null;
++  if (raw.status !== undefined) change.status = raw.status as Status;
++  for (const field of ['addLabel', 'removeLabel'] as const) {
++    if (raw[field] === undefined) continue;
++    change[field] = readLabel(raw[field]);
++    if (change[field] === undefined) errors[field] = MESSAGES.label;
++  }
++  if (raw.comment !== undefined) {
++    const comment = validateCommentInput({ body: raw.comment });
++    if (comment.ok) change.comment = comment.value.body;
++    else errors.comment = comment.errors.body;
++  }
++  if (Object.keys(errors).length > 0) return { ok: false, errors };
++  if (Object.keys(change).length === 2) return { ok: false, errors: { change: MESSAGES.bulkNothing } };
++  return { ok: true, value: change };
++}
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..15f6975 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -1,8 +1,10 @@
+-import { toSearchParams, type TicketQuery } from '../../../shared/query.ts';
++import { MAX_PAGE_SIZE, toSearchParams, type TicketQuery } from '../../../shared/query.ts';
+ import type { BillingReport, SlaReport, WorkloadReport } from '../../../shared/reports.ts';
+ import type {
+   ActivityEvent,
+   ApiErrorBody,
++  BulkChange,
++  BulkResult,
+   Comment,
+   CommentInput,
+   OutboxEmail,
+@@ -45,9 +47,12 @@ export interface ApiClientOptions {
+ export interface ApiClient {
+   readonly userId: string | null;
+   listTickets(query?: TicketQuery): Promise<Page<TicketSummary>>;
++  /** The numbers of all tickets a query finds, on every page. */
++  findTicketIds(query: TicketQuery): Promise<number[]>;
+   getTicket(id: number): Promise<Ticket>;
+   createTicket(input: TicketInput): Promise<Ticket>;
+   updateTicket(id: number, patch: TicketPatch): Promise<Ticket>;
++  changeTickets(change: BulkChange): Promise<BulkResult>;
+   listComments(ticketId: number): Promise<Comment[]>;
+   addComment(ticketId: number, input: CommentInput): Promise<Comment>;
+   listActivity(ticketId: number): Promise<ActivityEvent[]>;
+@@ -110,15 +115,26 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     return data as T;
+   }
+ 
++  function listTickets(query: TicketQuery = {}): Promise<Page<TicketSummary>> {
++    const params = toSearchParams(query).toString();
++    return request('GET', `/api/tickets${params ? `?${params}` : ''}`);
++  }
++
+   return {
+     userId,
+-    listTickets(query = {}) {
+-      const params = toSearchParams(query).toString();
+-      return request('GET', `/api/tickets${params ? `?${params}` : ''}`);
++    listTickets,
++    async findTicketIds(query) {
++      const ids = new Set<number>();
++      for (let page = 1; ; page++) {
++        const { items, total } = await listTickets({ ...query, page, pageSize: MAX_PAGE_SIZE });
++        for (const { id } of items) ids.add(id);
++        if (page * MAX_PAGE_SIZE >= total) return [...ids];
++      }
+     },
+     getTicket: (id) => request('GET', `/api/tickets/${id}`),
+     createTicket: (input) => request('POST', '/api/tickets', input),
+     updateTicket: (id, patch) => request('PATCH', `/api/tickets/${id}`, patch),
++    changeTickets: (change) => request('POST', '/api/tickets/bulk', change),
+     listComments: (ticketId) => request('GET', `/api/tickets/${ticketId}/comments`),
+     addComment: (ticketId, input) => request('POST', `/api/tickets/${ticketId}/comments`, input),
+     listActivity: (ticketId) => request('GET', `/api/tickets/${ticketId}/activity`),
+diff --git a/web/src/components/BulkChangeForm.tsx b/web/src/components/BulkChangeForm.tsx
+new file mode 100644
+index 0000000..cba3d3a
+--- /dev/null
++++ b/web/src/components/BulkChangeForm.tsx
+@@ -0,0 +1,117 @@
++import { useRef, useState, type FormEvent } from 'react';
++import { UNASSIGNED } from '../../../shared/query.ts';
++import { STATUS_LABELS } from '../../../shared/status.ts';
++import { STATUSES, type BulkChange, type BulkResult, type Status } from '../../../shared/types.ts';
++import { validateBulkChange, type FieldErrors } from '../../../shared/validation.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError } from '../api/client.ts';
++import { useUsers } from '../hooks/useUsers.tsx';
++import { ErrorMessage } from './ErrorMessage.tsx';
++import { FormField } from './FormField.tsx';
++
++const EMPTY = { assignee: '', status: '', addLabel: '', removeLabel: '', comment: '' };
++
++interface BulkChangeFormProps {
++  ticketIds: number[];
++  onChanged(result: BulkResult): void;
++}
++
++/** What to change on the selected tickets. A field left empty changes nothing. */
++export function BulkChangeForm({ ticketIds, onChanged }: BulkChangeFormProps) {
++  const api = useApi();
++  const { activeUsers } = useUsers();
++  const [values, setValues] = useState(EMPTY);
++  const [errors, setErrors] = useState<FieldErrors>({});
++  const [failure, setFailure] = useState<unknown>();
++  const [sending, setSending] = useState(false);
++  // The change that got no answer. It may have arrived, so the same one goes out under the same key.
++  const unanswered = useRef<BulkChange>(undefined);
++
++  const set = (field: keyof typeof EMPTY) => (event: { target: { value: string } }) =>
++    setValues((current) => ({ ...current, [field]: event.target.value }));
++
++  function changeToSend(): BulkChange {
++    const change: Omit<BulkChange, 'key'> = { ticketIds };
++    if (values.assignee) change.assigneeId = values.assignee === UNASSIGNED ? null : values.assignee;
++    if (values.status) change.status = values.status as Status;
++    if (values.addLabel.trim()) change.addLabel = values.addLabel;
++    if (values.removeLabel.trim()) change.removeLabel = values.removeLabel;
++    if (values.comment.trim()) change.comment = values.comment;
++    if (unanswered.current) {
++      const { key, ...before } = unanswered.current;
++      if (JSON.stringify(before) === JSON.stringify(change)) return { ...change, key };
++    }
++    return { ...change, key: crypto.randomUUID() };
++  }
++
++  async function onSubmit(event: FormEvent) {
++    event.preventDefault();
++    if (sending) return;
++    setFailure(undefined);
++    const change = changeToSend();
++    const valid = validateBulkChange(change);
++    setErrors(valid.ok ? {} : valid.errors);
++    if (!valid.ok) return;
++    unanswered.current = change;
++    setSending(true);
++    try {
++      const result = await api.changeTickets(change);
++      unanswered.current = undefined;
++      setValues(EMPTY);
++      onChanged(result);
++    } catch (error) {
++      if (error instanceof ApiError && Object.keys(error.fields).length > 0) setErrors(error.fields);
++      else setFailure(error);
++    } finally {
++      setSending(false);
++    }
++  }
++
++  return (
++    <form className="bulk-form" aria-label="Change the selected tickets" onSubmit={onSubmit} noValidate>
++      <FormField label="New assignee" error={errors.assigneeId}>
++        {(control) => (
++          <select {...control} value={values.assignee} onChange={set('assignee')}>
++            <option value="">No change</option>
++            <option value={UNASSIGNED}>Unassigned</option>
++            {activeUsers.map((user) => (
++              <option key={user.id} value={user.id}>
++                {user.name}
++              </option>
++            ))}
++          </select>
++        )}
++      </FormField>
++      <FormField label="New status" error={errors.status}>
++        {(control) => (
++          <select {...control} value={values.status} onChange={set('status')}>
++            <option value="">No change</option>
++            {STATUSES.map((status) => (
++              <option key={status} value={status}>
++                {STATUS_LABELS[status]}
++              </option>
++            ))}
++          </select>
++        )}
++      </FormField>
++      <FormField label="Add label" error={errors.addLabel}>
++        {(control) => <input {...control} value={values.addLabel} onChange={set('addLabel')} />}
++      </FormField>
++      <FormField label="Remove label" error={errors.removeLabel}>
++        {(control) => <input {...control} value={values.removeLabel} onChange={set('removeLabel')} />}
++      </FormField>
++      <FormField label="Comment" error={errors.comment}>
++        {(control) => <textarea {...control} rows={2} value={values.comment} onChange={set('comment')} />}
++      </FormField>
++      {errors.change && (
++        <p className="error" role="alert">
++          {errors.change}
++        </p>
++      )}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <button type="submit" disabled={sending}>
++        Change tickets
++      </button>
++    </form>
++  );
++}
+diff --git a/web/src/components/BulkResultMessage.tsx b/web/src/components/BulkResultMessage.tsx
+new file mode 100644
+index 0000000..40e6087
+--- /dev/null
++++ b/web/src/components/BulkResultMessage.tsx
+@@ -0,0 +1,23 @@
++import type { BulkResult } from '../../../shared/types.ts';
++import { plural } from '../lib/format.ts';
++import { Link } from '../router.tsx';
++
++export function BulkResultMessage({ result }: { result: BulkResult }) {
++  return (
++    <div role="status">
++      <p>{plural(result.changed.length, 'ticket', 'tickets')} changed</p>
++      {result.refused.length > 0 && (
++        <ul aria-label="Not changed">
++          {result.refused.map(({ ticketId, title, reason }) => (
++            <li key={ticketId}>
++              <Link to={`/tickets/${ticketId}`}>
++                #{ticketId} {title}
++              </Link>
++              : {reason}
++            </li>
++          ))}
++        </ul>
++      )}
++    </div>
++  );
++}
+diff --git a/web/src/components/TicketRow.tsx b/web/src/components/TicketRow.tsx
+index e9f1e22..197d57d 100644
+--- a/web/src/components/TicketRow.tsx
++++ b/web/src/components/TicketRow.tsx
+@@ -7,10 +7,19 @@ import { PriorityBadge } from './PriorityBadge.tsx';
+ import { SlaIndicator } from './SlaIndicator.tsx';
+ import { StatusBadge } from './StatusBadge.tsx';
+ 
+-export function TicketRow({ ticket }: { ticket: TicketSummary }) {
++interface TicketRowProps {
++  ticket: TicketSummary;
++  selected: boolean;
++  onSelect(on: boolean): void;
++}
++
++export function TicketRow({ ticket, selected, onSelect }: TicketRowProps) {
+   const assignee = useUserName(ticket.assigneeId);
+   return (
+     <tr>
++      <td>
++        <input type="checkbox" aria-label={`Select ${ticket.title}`} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
++      </td>
+       <td className="ticket-title">
+         <Link to={`/tickets/${ticket.id}`}>{ticket.title}</Link>
+         <LabelList labels={ticket.labels} />
+diff --git a/web/src/components/TicketTable.tsx b/web/src/components/TicketTable.tsx
+index 85f6381..02bda95 100644
+--- a/web/src/components/TicketTable.tsx
++++ b/web/src/components/TicketTable.tsx
+@@ -1,11 +1,30 @@
+ import type { TicketSummary } from '../../../shared/types.ts';
+ import { TicketRow } from './TicketRow.tsx';
+ 
+-export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
++interface TicketTableProps {
++  tickets: TicketSummary[];
++  selected: ReadonlySet<number>;
++  onSelect(ids: number[], on: boolean): void;
++}
++
++export function TicketTable({ tickets, selected, onSelect }: TicketTableProps) {
++  const chosen = tickets.filter((ticket) => selected.has(ticket.id)).length;
++  const all = chosen === tickets.length;
+   return (
+     <table className="tickets" aria-label="Tickets">
+       <thead>
+         <tr>
++          <th>
++            <input
++              type="checkbox"
++              aria-label="Select the tickets on this page"
++              checked={all}
++              ref={(box) => {
++                if (box) box.indeterminate = chosen > 0 && !all;
++              }}
++              onChange={() => onSelect(tickets.map((ticket) => ticket.id), !all)}
++            />
++          </th>
+           <th scope="col">Title</th>
+           <th scope="col">Status</th>
+           <th scope="col">Priority</th>
+@@ -16,7 +35,7 @@ export function TicketTable({ tickets }: { tickets: TicketSummary[] }) {
+       </thead>
+       <tbody>
+         {tickets.map((ticket) => (
+-          <TicketRow key={ticket.id} ticket={ticket} />
++          <TicketRow key={ticket.id} ticket={ticket} selected={selected.has(ticket.id)} onSelect={(on) => onSelect([ticket.id], on)} />
+         ))}
+       </tbody>
+     </table>
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..2071d80 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -1,18 +1,59 @@
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
+ import { DEFAULT_PAGE_SIZE, type TicketQuery } from '../../../shared/query.ts';
++import type { BulkResult } from '../../../shared/types.ts';
+ import { useApi } from '../api/ApiContext.tsx';
++import { BulkChangeForm } from '../components/BulkChangeForm.tsx';
++import { BulkResultMessage } from '../components/BulkResultMessage.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+ import { Pagination } from '../components/Pagination.tsx';
+ import { TicketFilters } from '../components/TicketFilters.tsx';
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { plural } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+ 
+ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+   const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  // By number and apart from the list: a selection is collected over pages, filters and searches.
++  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
++  const [result, setResult] = useState<BulkResult>();
++  const [failure, setFailure] = useState<unknown>();
++
++  function select(ids: number[], on: boolean) {
++    setSelected((current) => {
++      const next = new Set(current);
++      for (const id of ids) {
++        if (on) next.add(id);
++        else next.delete(id);
++      }
++      return next;
++    });
++  }
++
++  async function selectAll() {
++    setFailure(undefined);
++    try {
++      select(await api.findTicketIds(query), true);
++    } catch (error) {
++      setFailure(error);
++    }
++  }
++
++  function changed(next: BulkResult) {
++    setResult(next);
++    setSelected(new Set());
++    tickets.reload();
++  }
++
++  // The page may be gone once its tickets no longer match the filters.
++  const lastPage = tickets.data ? Math.max(1, Math.ceil(tickets.data.total / tickets.data.pageSize)) : undefined;
++  const pageIsGone = tickets.status === 'success' && tickets.data.page > lastPage!;
++  useEffect(() => {
++    if (pageIsGone) setQuery((current) => ({ ...current, page: lastPage }));
++  }, [pageIsGone, lastPage]);
+ 
+   return (
+     <section className="ticket-list">
+@@ -33,8 +74,25 @@ export function TicketListPage() {
+       {tickets.status === 'error' && <ErrorMessage error={tickets.error} />}
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+ 
+-      {tickets.data && tickets.data.items.length === 0 && <p className="empty">No tickets match these filters.</p>}
+-      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} />}
++      {result && <BulkResultMessage result={result} />}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      <div className="actions">
++        {selected.size > 0 && <p role="status">{plural(selected.size, 'ticket', 'tickets')} selected</p>}
++        {tickets.data && tickets.data.total > 0 && (
++          <button type="button" onClick={selectAll}>
++            Select all {plural(tickets.data.total, 'ticket', 'tickets')}
++          </button>
++        )}
++        {selected.size > 0 && (
++          <button type="button" onClick={() => setSelected(new Set())}>
++            Clear selection
++          </button>
++        )}
++      </div>
++      {selected.size > 0 && <BulkChangeForm ticketIds={[...selected]} onChanged={changed} />}
++
++      {tickets.data && tickets.data.items.length === 0 && !pageIsGone && <p className="empty">No tickets match these filters.</p>}
++      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} selected={selected} onSelect={select} />}
+       {tickets.data && (
+         <Pagination
+           page={tickets.data.page}
+diff --git a/web/src/styles.css b/web/src/styles.css
+index e5a57d6..61dc067 100644
+--- a/web/src/styles.css
++++ b/web/src/styles.css
+@@ -44,6 +44,9 @@ table.tickets th { position: sticky; top: 0; z-index: 1; background: #fff; }
+ .labels { display: flex; gap: 0.25rem; list-style: none; padding: 0; margin: 0.25rem 0 0; }
+ .label { font-size: 0.75rem; padding: 0 0.4rem; border-radius: 4px; background: #e8eefc; }
+ 
++.bulk-form { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; }
++.bulk-form .field { margin-bottom: 0; }
++
+ .pagination { display: flex; gap: 1rem; align-items: center; justify-content: center; margin: 1rem 0; }
+ 
+ .field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 1rem; max-width: 36rem; }
