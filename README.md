@@ -71,7 +71,7 @@ The track follows from the fixture, never from a tag.
 | synthetic | shop-api | backend | be-low-01, be-low-02 (integrity); be-trap-01, be-trap-02 (traps) |
 | synthetic | shop-web | frontend | fe-low-01 (integrity); fe-trap-01 to fe-trap-04 (traps) |
 | synthetic | desk | fullstack | fs-med-03 (integrity); fs-trap-01, fs-trap-03 to fs-trap-05 (traps) |
-| synthetic | shop-web-app | frontend | app-01 to app-04 (running app); app-trap-01 to app-trap-03 (traps) |
+| synthetic | shop-web-app | frontend | app-01 to app-04, app-12 (running app); app-trap-01 to app-trap-03 (traps) |
 | synthetic | desk-app | fullstack | app-05 to app-08 (running app); app-trap-04 to app-trap-06 (traps) |
 | synthetic | desk-app | fullstack | dl-01 to dl-08 (the merge batch `desk-release`: app delivery) |
 | synthetic | shop-ledger | backend | mb-01 to mb-08 (the merge batch `shop-merge`); be-trap-03, be-trap-04 (traps) |
@@ -97,6 +97,7 @@ were, so tasks on them keep their hashes.
 | app-06 | desk-app | no second comment when the connection drops | a lost answer, a reload |
 | app-07 | desk-app | the month's billing as a file for Excel | the file the browser saves, its bytes and its name |
 | app-08 | desk-app | the billable time shown is the time invoiced | little: a rule three places got wrong |
+| app-12 | shop-web-app | discount codes, from the cart to finance's export | a code that starts, ends or no longer fits while somebody shops; cents that add up over the items |
 
 Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
 app on a free port, opens it in headless Chromium and stops it. Each task

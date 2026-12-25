@@ -1,0 +1,616 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/dev/api.ts b/dev/api.ts
+index 66f173d..e177b8a 100644
+--- a/dev/api.ts
++++ b/dev/api.ts
+@@ -55,6 +55,8 @@ async function route(client: MemoryClient, req: IncomingMessage): Promise<unknow
+     }
+     case 'POST orders':
+       return client.createOrder(await json(req));
++    case 'POST orders :id':
++      return id === 'quote' ? client.quoteOrder(await json(req)) : undefined;
+     case 'GET orders':
+       return client.listOrders();
+     case 'GET orders :id':
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 8493026..d32216e 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -4,6 +4,7 @@ import type {
+   CreateOrderInput,
+   CreateReviewInput,
+   Order,
++  OrderQuote,
+   OrderStatus,
+   Product,
+   ProductPatch,
+@@ -26,8 +27,10 @@ export interface ApiClient {
+   updateProduct(id: string, patch: ProductPatch): Promise<Product>;
+   /** Admin only: sets stock for many products at once (the weekly warehouse count). Resolves to the updated products. */
+   importStock(counts: StockCount[]): Promise<Product[]>;
+-  /** Resolves to null when the code is unknown or expired. */
++  /** Resolves to null when the code is unknown. */
+   getPromotion(code: string): Promise<Promotion | null>;
++  /** What these lines cost right now, with the code if it can be used. */
++  quoteOrder(input: Pick<CreateOrderInput, 'lines' | 'promoCode'>): Promise<OrderQuote>;
+   createOrder(input: CreateOrderInput): Promise<Order>;
+   getOrder(id: string): Promise<Order>;
+   /**
+diff --git a/src/api/httpClient.ts b/src/api/httpClient.ts
+index eb9a1ff..72af382 100644
+--- a/src/api/httpClient.ts
++++ b/src/api/httpClient.ts
+@@ -36,6 +36,7 @@ export function createHttpClient(baseUrl: string): ApiClient {
+       }),
+     importStock: (counts) => request(baseUrl, '/products/stock', { method: 'POST', body: JSON.stringify(counts) }),
+     getPromotion: (code) => get(`/promotions/${encodeURIComponent(code)}`),
++    quoteOrder: (input) => request(baseUrl, '/orders/quote', { method: 'POST', body: JSON.stringify(input) }),
+     createOrder: (input) =>
+       request(baseUrl, '/orders', { method: 'POST', body: JSON.stringify(input) }),
+     getOrder: (id) => get(`/orders/${encodeURIComponent(id)}`),
+diff --git a/src/api/memoryClient.ts b/src/api/memoryClient.ts
+index e1ddb54..51c78b6 100644
+--- a/src/api/memoryClient.ts
++++ b/src/api/memoryClient.ts
+@@ -10,12 +10,15 @@ import {
+   type Category,
+   type CreateOrderInput,
+   type Order,
++  type OrderQuote,
+   type OrderStatus,
+   type Product,
+   type Promotion,
+   type Review,
+ } from './types';
+ import { FREE_SHIPPING_THRESHOLD, SHIPPING_FLAT_RATE } from '../features/cart/totals';
++import { formatDate } from '../utils/dates';
++import { formatMoney } from '../utils/money';
+ 
+ export interface MemorySeed {
+   categories?: Category[];
+@@ -42,6 +45,19 @@ const NEXT_STATUS: Record<OrderStatus, OrderStatus[]> = {
+   cancelled: [],
+ };
+ 
++/** Each line with what was paid for it: the running total is rounded, not the parts, so they add up. */
++function withPaid(lines: Order['lines'], subtotal: number, discount: number): Order['lines'] {
++  let goods = 0;
++  let paidSoFar = 0;
++  return lines.map((line) => {
++    goods += line.unitPrice * line.quantity;
++    const paidUpToHere = Math.round((goods * (subtotal - discount)) / subtotal);
++    const paid = paidUpToHere - paidSoFar;
++    paidSoFar = paidUpToHere;
++    return { ...line, paid };
++  });
++}
++
+ /**
+  * In-memory stand-in for shop-api. Used by the test suite, and by the dev
+  * server for its `/api` (dev/api.ts). Behaves like the real API where the app
+@@ -70,6 +86,28 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+   const findPromotion = (code: string) =>
+     promotions.find((p) => p.code === code.trim().toUpperCase()) ?? null;
+ 
++  const quote = (input: Pick<CreateOrderInput, 'lines' | 'promoCode'>): OrderQuote => {
++    const subtotal = input.lines.reduce((sum, line) => sum + find(line.productId).price * line.quantity, 0);
++    const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FLAT_RATE;
++    const without = { subtotal, discount: 0, shipping, total: subtotal + shipping };
++    if (!input.promoCode) return without;
++
++    const typed = input.promoCode.trim().toUpperCase();
++    const promotion = findPromotion(typed);
++    const refused = (promoMessage: string): OrderQuote => ({ ...without, promoCode: typed, promoState: 'refused', promoMessage });
++    if (!promotion) return refused(`There is no code ${typed}`);
++    const day = now().toISOString().slice(0, 10); // the store is on UTC
++    if (promotion.firstDay && day < promotion.firstDay) return refused(`${typed} starts on ${formatDate(promotion.firstDay)}`);
++    if (promotion.lastDay && day > promotion.lastDay) return refused(`${typed} ended on ${formatDate(promotion.lastDay)}`);
++    if (promotion.minSubtotal && subtotal < promotion.minSubtotal) {
++      const promoMessage = `${typed} needs goods for ${formatMoney(promotion.minSubtotal)} or more`;
++      return { ...without, promoCode: typed, promoState: 'waiting', promoMessage };
++    }
++    const wanted = promotion.amountOff ?? Math.round((subtotal * (promotion.percentOff ?? 0)) / 100);
++    const discount = Math.min(wanted, subtotal);
++    return { subtotal, discount, shipping, total: subtotal - discount + shipping, promoCode: typed, promoState: 'counts' };
++  };
++
+   return {
+     orders,
+     async listCategories() {
+@@ -115,6 +153,9 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+     async getPromotion(code) {
+       return clone(findPromotion(code));
+     },
++    async quoteOrder(input) {
++      return quote(input);
++    },
+     async createOrder(input: CreateOrderInput) {
+       if (input.lines.length === 0) throw new ApiError('Order has no lines', 422);
+       const lines = input.lines.map((line) => {
+@@ -124,10 +165,10 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+         }
+         return { ...line, unitPrice: product.price, name: product.name };
+       });
+-      const subtotal = lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+-      const promotion = input.promoCode ? findPromotion(input.promoCode) : null;
+-      const discount = promotion ? Math.round((subtotal * promotion.percentOff) / 100) : 0;
+-      const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FLAT_RATE;
++      const { subtotal, discount, shipping, total, promoCode, promoMessage } = quote(input);
++      if (input.expectedTotal !== undefined && input.expectedTotal !== total) {
++        throw new ApiError(`${promoMessage ?? 'Prices have changed'}. The total is now ${formatMoney(total)}`, 409);
++      }
+       for (const line of lines) {
+         find(line.productId).stock -= line.quantity;
+       }
+@@ -136,11 +177,12 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+         number: String(100231 + orders.length),
+         status: 'placed',
+         customer: clone(input.customer),
+-        lines,
++        lines: discount > 0 ? withPaid(lines, subtotal, discount) : lines,
+         subtotal,
+         discount,
++        ...(discount > 0 && { promoCode }),
+         shipping,
+-        total: subtotal - discount + shipping,
++        total,
+         placedAt: now().toISOString(),
+       };
+       orders.push(order);
+diff --git a/src/api/seed.ts b/src/api/seed.ts
+index d5c6fb0..9829365 100644
+--- a/src/api/seed.ts
++++ b/src/api/seed.ts
+@@ -169,7 +169,13 @@ export const products: Product[] = [
+   }),
+ ];
+ 
+-export const promotions: Promotion[] = [{ code: 'WELCOME10', percentOff: 10 }];
++export const promotions: Promotion[] = [
++  { code: 'WELCOME10', percentOff: 10 },
++  { code: 'THANKS5', amountOff: 500, minSubtotal: 3000 },
++  { code: 'GIFT20', amountOff: 2000 },
++  { code: 'AUTUMN10', amountOff: 1000, minSubtotal: 6000, firstDay: '2026-10-01', lastDay: '2026-11-30' },
++  { code: 'SPRING15', percentOff: 15, firstDay: '2027-03-01', lastDay: '2027-03-31' },
++];
+ 
+ export const reviews: Review[] = [
+   {
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 91a2609..e4fc251 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -38,10 +38,18 @@ export interface StockCount {
+ 
+ export type ProductPatch = Partial<Pick<Product, 'name' | 'price' | 'stock' | 'active'>>;
+ 
++/** A discount code: either a percentage or an amount comes off the merchandise subtotal. */
+ export interface Promotion {
+   code: string;
+   /** Whole percent taken off the merchandise subtotal. */
+-  percentOff: number;
++  percentOff?: number;
++  /** Cents taken off the merchandise subtotal, at most all of it. */
++  amountOff?: number;
++  /** The merchandise subtotal the code needs, in cents. */
++  minSubtotal?: number;
++  /** First and last day the code counts, both included: YYYY-MM-DD in the store's time zone. */
++  firstDay?: string;
++  lastDay?: string;
+ }
+ 
+ export interface OrderLine {
+@@ -63,6 +71,22 @@ export interface CreateOrderInput {
+   lines: OrderLine[];
+   /** Optional promotion code; the API applies it again server-side. */
+   promoCode?: string;
++  /** What the customer was shown, in cents. When it isn't what the order costs by now, the API answers 409 and places nothing. */
++  expectedTotal?: number;
++}
++
++/** What an order would cost right now, worked out by the API and nowhere else. */
++export interface OrderQuote {
++  subtotal: number;
++  discount: number;
++  shipping: number;
++  total: number;
++  /** The code as the API spells it. */
++  promoCode?: string;
++  /** `waiting`: the code needs more goods. `refused`: it is unknown, or not in its days. */
++  promoState?: 'counts' | 'waiting' | 'refused';
++  /** Why the code takes nothing off, in words for the customer. */
++  promoMessage?: string;
+ }
+ 
+ export type OrderStatus = 'placed' | 'shipped' | 'delivered' | 'cancelled';
+@@ -72,10 +96,13 @@ export interface Order {
+   number: string;
+   status: OrderStatus;
+   customer: Customer;
+-  lines: Array<OrderLine & { unitPrice: number; name: string }>;
++  /** `paid`: what was paid for the line after its part of the discount; only on orders with one. */
++  lines: Array<OrderLine & { unitPrice: number; name: string; paid?: number }>;
+   /** All amounts in cents. */
+   subtotal: number;
+   discount: number;
++  /** The code the discount came from. */
++  promoCode?: string;
+   shipping: number;
+   total: number;
+   /** ISO 8601 timestamp, UTC. */
+diff --git a/src/features/admin/AdminOrdersPage.test.tsx b/src/features/admin/AdminOrdersPage.test.tsx
+index f9c2544..67f2e19 100644
+--- a/src/features/admin/AdminOrdersPage.test.tsx
++++ b/src/features/admin/AdminOrdersPage.test.tsx
+@@ -70,6 +70,6 @@ describe('AdminOrdersPage', () => {
+     const dialog = screen.getByRole('dialog', { name: 'Export orders' });
+     const lines = (within(dialog).getByLabelText('CSV') as HTMLTextAreaElement).value.split('\n');
+     expect(lines).toHaveLength(2);
+-    expect(lines[1]).toBe('100401,2026-03-01,Ada Lovelace,ada@example.com,US,1,14.00,0.00,4.99,18.99,placed,2026-03-31');
++    expect(lines[1]).toBe('100401,2026-03-01,Ada Lovelace,ada@example.com,US,1,14.00,0.00,4.99,18.99,placed,2026-03-31,');
+   });
+ });
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..e45f154 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -66,6 +66,11 @@ export function AdminOrdersPage() {
+     { key: 'placed', header: 'Placed', cell: (o) => formatDateTime(o.placedAt) },
+     { key: 'customer', header: 'Customer', cell: (o) => o.customer.fullName },
+     { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
++    {
++      key: 'discount',
++      header: 'Discount',
++      cell: (o) => (o.discount > 0 ? `${o.promoCode ?? ''} −${formatMoney(o.discount)}` : null),
++    },
+     { key: 'total', header: 'Total', align: 'end', cell: (o) => formatMoney(o.total) },
+     { key: 'status', header: 'Status', cell: (o) => statusLabel(o.status) },
+     {
+diff --git a/src/features/admin/ordersCsv.test.ts b/src/features/admin/ordersCsv.test.ts
+index 3ba5a5c..4065049 100644
+--- a/src/features/admin/ordersCsv.test.ts
++++ b/src/features/admin/ordersCsv.test.ts
+@@ -17,13 +17,13 @@ describe('ordersToCsv', () => {
+     ]);
+ 
+     expect(csv.split('\n')).toEqual([
+-      'order,placed,customer,email,country,items,subtotal,discount,shipping,total,status,return_by',
+-      '100500,2026-03-05,"Lovelace, Ada",ada@example.com,GB,2,36.00,0.00,4.99,40.99,placed,2026-04-04',
++      'order,placed,customer,email,country,items,subtotal,discount,shipping,total,status,return_by,discount_code',
++      '100500,2026-03-05,"Lovelace, Ada",ada@example.com,GB,2,36.00,0.00,4.99,40.99,placed,2026-04-04,',
+     ]);
+   });
+ 
+   it('leaves the return date empty for a cancelled order', () => {
+     const csv = ordersToCsv([makeOrder({ status: 'cancelled' })]);
+-    expect(csv.split('\n')[1].endsWith(',cancelled,')).toBe(true);
++    expect(csv.split('\n')[1].endsWith(',cancelled,,')).toBe(true);
+   });
+ });
+diff --git a/src/features/admin/ordersCsv.ts b/src/features/admin/ordersCsv.ts
+index e615f71..11a2e7a 100644
+--- a/src/features/admin/ordersCsv.ts
++++ b/src/features/admin/ordersCsv.ts
+@@ -16,6 +16,7 @@ export const ORDER_CSV_HEADER = [
+   'total',
+   'status',
+   'return_by',
++  'discount_code',
+ ];
+ 
+ /** The finance team's export: amounts in dollars with two decimals, dates as YYYY-MM-DD (UTC). */
+@@ -35,6 +36,7 @@ export function ordersToCsv(orders: Order[]): string {
+       centsToInput(order.total),
+       order.status,
+       order.status === 'cancelled' ? '' : returnByDate(order.placedAt).slice(0, 10),
++      order.promoCode ?? '',
+     ]),
+   ]);
+ }
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..0625aa4 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,28 +1,74 @@
+-import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
++import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
++import { useApi } from '../../api/client';
++import type { CreateOrderInput, OrderQuote } from '../../api/types';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+ import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
+ import { computeTotals, type CartTotals } from './totals';
+ 
+ const STORAGE_KEY = 'shop-web:cart:v2';
++const CODE_STORAGE_KEY = 'shop-web:code:v1';
+ 
+ interface CartContextValue {
+   cart: CartState;
+-  totals: CartTotals;
++  totals: CartTotals & { discount: number };
+   dispatch: (action: CartAction) => void;
++  /** The discount code that goes with the cart. */
++  code: string | null;
++  setCode: (code: string | null) => void;
++  /** Set while the code takes nothing off: what the API says about it. */
++  codeMessage: string | null;
++  /** The API is working out the total; what is shown may be about to change. */
++  quoting: boolean;
++  /** Asks the API again, for when it answered an order with another total. */
++  requote: () => void;
+ }
+ 
+ const CartContext = createContext<CartContextValue | null>(null);
+ 
+ export function CartProvider({ children }: { children: ReactNode }) {
++  const api = useApi();
+   // useLocalStorage + reducer rather than useReducer so the cart survives reloads.
+   const [cart, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  const [code, setCode] = useLocalStorage<string | null>(CODE_STORAGE_KEY, null);
++  const [quote, setQuote] = useState<{ of: string; answer: OrderQuote | null } | null>(null);
++  const [round, setRound] = useState(0);
+ 
+   const dispatch = useCallback(
+-    (action: CartAction) => setCart((current) => cartReducer(current, action)),
+-    [setCart],
++    (action: CartAction) => {
++      setCart((current) => cartReducer(current, action));
++      if (action.type === 'clear') setCode(null);
++    },
++    [setCart, setCode],
+   );
++  const requote = useCallback(() => setRound((n) => n + 1), []);
+ 
+-  const value = useMemo(() => ({ cart, totals: computeTotals(cart.lines), dispatch }), [cart, dispatch]);
++  // A cart without a code is added up here, as ever. One with a code is the API's to work out.
++  const asked =
++    code && cart.lines.length > 0
++      ? JSON.stringify({ round, promoCode: code, lines: cart.lines.map(({ productId, quantity }) => ({ productId, quantity })) })
++      : null;
++  useEffect(() => {
++    if (!asked) return;
++    let late = false;
++    const { lines, promoCode } = JSON.parse(asked) as Required<Pick<CreateOrderInput, 'lines' | 'promoCode'>>;
++    api.quoteOrder({ lines, promoCode }).then(
++      (answer) => !late && setQuote({ of: asked, answer }),
++      () => !late && setQuote({ of: asked, answer: null }),
++    );
++    return () => {
++      late = true;
++    };
++  }, [api, asked]);
++
++  const quoting = asked !== null && quote?.of !== asked;
++  const answer = asked !== null && !quoting ? quote?.answer : null;
++  const value = useMemo(() => {
++    const plain = computeTotals(cart.lines);
++    const totals = answer
++      ? { ...plain, subtotal: answer.subtotal, discount: answer.discount, shipping: answer.shipping, total: answer.total }
++      : { ...plain, discount: 0 };
++    return { cart, totals, dispatch, code, setCode, codeMessage: answer?.promoMessage ?? null, quoting, requote };
++  }, [cart, answer, dispatch, code, setCode, quoting, requote]);
+ 
+   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+ }
+diff --git a/src/features/cart/CartSummary.tsx b/src/features/cart/CartSummary.tsx
+index be98156..5876d7c 100644
+--- a/src/features/cart/CartSummary.tsx
++++ b/src/features/cart/CartSummary.tsx
+@@ -1,13 +1,16 @@
+ import { formatMoney } from '../../utils/money';
++import { useCart } from './CartContext';
++import { DiscountCode } from './DiscountCode';
+ import type { CartTotals } from './totals';
+ 
+ interface CartSummaryProps {
+-  totals: CartTotals;
++  totals: CartTotals & { discount: number };
+   /** The free-shipping nudge only makes sense while the cart can still change. */
+   showShippingHint?: boolean;
+ }
+ 
+ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProps) {
++  const { code } = useCart();
+   return (
+     <section className="cart-summary" aria-label="Order summary">
+       <h2 className="cart-summary__title">Order summary</h2>
+@@ -17,6 +20,12 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+             <th scope="row">Subtotal</th>
+             <td>{formatMoney(totals.subtotal)}</td>
+           </tr>
++          {totals.discount > 0 && (
++            <tr>
++              <th scope="row">Discount ({code})</th>
++              <td>−{formatMoney(totals.discount)}</td>
++            </tr>
++          )}
+           <tr>
+             <th scope="row">Shipping</th>
+             <td>{totals.shipping === 0 ? 'Free' : formatMoney(totals.shipping)}</td>
+@@ -30,6 +39,7 @@ export function CartSummary({ totals, showShippingHint = true }: CartSummaryProp
+       {showShippingHint && totals.shipping > 0 && (
+         <p className="cart-summary__hint">Add {formatMoney(totals.freeShippingRemaining)} more to get free shipping.</p>
+       )}
++      <DiscountCode />
+     </section>
+   );
+ }
+diff --git a/src/features/cart/DiscountCode.tsx b/src/features/cart/DiscountCode.tsx
+new file mode 100644
+index 0000000..5b3b250
+--- /dev/null
++++ b/src/features/cart/DiscountCode.tsx
+@@ -0,0 +1,79 @@
++import { useRef, useState, type FormEvent } from 'react';
++import { useApi } from '../../api/client';
++import { Button } from '../../components/Button';
++import { Field } from '../../components/Field';
++import { useCart } from './CartContext';
++
++/** Where the shopper types a discount code, and what became of the one that is with the cart. */
++export function DiscountCode() {
++  const api = useApi();
++  const { cart, code, codeMessage, setCode } = useCart();
++  const [typed, setTyped] = useState('');
++  const [error, setError] = useState<string | undefined>();
++  const [checking, setChecking] = useState(false);
++  const inputRef = useRef<HTMLInputElement>(null);
++
++  const refuse = (message: string) => {
++    setError(message);
++    inputRef.current?.focus();
++  };
++
++  const apply = async (event: FormEvent) => {
++    event.preventDefault();
++    if (typed.trim() === '') return refuse('Enter a code');
++    if (checking) return;
++    setChecking(true);
++    try {
++      const lines = cart.lines.map(({ productId, quantity }) => ({ productId, quantity }));
++      const quote = await api.quoteOrder({ lines, promoCode: typed });
++      if (quote.promoState === 'refused') return refuse(quote.promoMessage ?? 'This code can’t be used');
++      setCode(quote.promoCode ?? null);
++      setTyped('');
++      setError(undefined);
++    } catch {
++      refuse('Could not check the code. Try again.');
++    } finally {
++      setChecking(false);
++    }
++  };
++
++  return (
++    <div className="discount-code">
++      <form className="discount-code__form" noValidate onSubmit={apply}>
++        <Field label="Discount code" error={error}>
++          {(control) => (
++            <input
++              {...control}
++              ref={inputRef}
++              autoComplete="off"
++              autoCapitalize="characters"
++              value={typed}
++              onChange={(event) => {
++                setTyped(event.target.value);
++                setError(undefined);
++              }}
++            />
++          )}
++        </Field>
++        <Button type="submit" size="sm">
++          Apply
++        </Button>
++      </form>
++      {code && (
++        <p className="discount-code__applied" aria-live="polite">
++          {codeMessage ?? `Code ${code}`}{' '}
++          <Button
++            size="sm"
++            variant="link"
++            onClick={() => {
++              setCode(null);
++              inputRef.current?.focus();
++            }}
++          >
++            Remove code
++          </Button>
++        </p>
++      )}
++    </div>
++  );
++}
+diff --git a/src/features/cart/cart.css b/src/features/cart/cart.css
+index b172434..81b4bbe 100644
+--- a/src/features/cart/cart.css
++++ b/src/features/cart/cart.css
+@@ -27,3 +27,9 @@
+ .cart-line__stock { color: #8a5a00; font-size: 0.8rem; }
+ .cart-line__actions { display: inline-flex; flex-direction: column; gap: 0.25rem; }
+ .cart-line__save { background: none; border: 0; color: var(--brand); cursor: pointer; }
++.discount-code { margin-top: 0.75rem; }
++.discount-code__form { display: flex; align-items: flex-start; gap: 0.5rem; }
++.discount-code__form .field { flex: 1; min-width: 0; }
++.discount-code__form input { width: 100%; box-sizing: border-box; }
++.discount-code__form .btn { margin-top: 1.6rem; }
++.discount-code__applied { font-size: 0.875rem; margin: 0.5rem 0 0; }
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..1ea1db2 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -19,7 +19,7 @@ export function computeTotals(lines: CartLine[]): CartTotals {
+   if (itemCount === 0) {
+     return { itemCount, subtotal: 0, shipping: 0, total: 0, freeShippingRemaining: FREE_SHIPPING_THRESHOLD };
+   }
+-  const freeShipping = subtotal > FREE_SHIPPING_THRESHOLD;
++  const freeShipping = subtotal >= FREE_SHIPPING_THRESHOLD;
+   const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
+   return {
+     itemCount,
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..1effdf2 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState, type FormEvent } from 'react';
+ import { Link, useNavigate } from 'react-router';
+ import { useApi } from '../../api/client';
++import { ApiError } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+@@ -23,7 +24,7 @@ import './checkout.css';
+ export function CheckoutPage() {
+   const api = useApi();
+   const navigate = useNavigate();
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, totals, dispatch, code, quoting, requote } = useCart();
+   const [values, setValues] = useState<CheckoutValues>(emptyCheckout);
+   const [errors, setErrors] = useState<CheckoutErrors>({});
+   const [submitting, setSubmitting] = useState(false);
+@@ -71,6 +72,9 @@ export function CheckoutPage() {
+       const order = await api.createOrder({
+         customer: values,
+         lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
++        ...(code && { promoCode: code }),
++        // Nobody pays another price than the one on this page.
++        ...(code && { expectedTotal: totals.total }),
+       });
+       rememberOrder(order.id);
+       track({ name: 'order_placed', orderId: order.id, total: order.total });
+@@ -78,6 +82,7 @@ export function CheckoutPage() {
+       navigate(`/orders/${order.id}`);
+     } catch (error) {
+       setSubmitError(error instanceof Error ? error.message : 'Could not place the order');
++      if (error instanceof ApiError && error.status === 409) requote();
+       setSubmitting(false);
+     }
+   };
+@@ -146,7 +151,7 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
++        <Button type="submit" variant="primary" disabled={submitting || quoting}>
+           {submitting ? 'Placing order…' : 'Place order'}
+         </Button>
+       </form>
+diff --git a/src/features/checkout/OrderConfirmationPage.tsx b/src/features/checkout/OrderConfirmationPage.tsx
+index 4717a20..65d622f 100644
+--- a/src/features/checkout/OrderConfirmationPage.tsx
++++ b/src/features/checkout/OrderConfirmationPage.tsx
+@@ -30,9 +30,15 @@ export function OrderConfirmationPage() {
+         {order.lines.map((line) => (
+           <li key={line.productId}>
+             {line.quantity} × {line.name} — {formatMoney(line.unitPrice * line.quantity)}
++            {line.paid !== undefined && <strong> Paid {formatMoney(line.paid)}</strong>}
+           </li>
+         ))}
+       </ul>
++      {order.discount > 0 && (
++        <p>
++          Discount ({order.promoCode}): −{formatMoney(order.discount)}
++        </p>
++      )}
+       <p>
+         Total paid: <strong>{formatMoney(order.total)}</strong>
+       </p>
