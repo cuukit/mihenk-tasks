@@ -1,0 +1,915 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/README.md b/README.md
+index 3412366..ab351d5 100644
+--- a/README.md
++++ b/README.md
+@@ -71,7 +71,7 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/tickets` | a page of tickets (without descriptions), see below |
+ | `POST /api/tickets` | create: `title`, `description`, `requester`, `priority`, optional `assigneeId`, `labels` → 201 |
+ | `GET /api/tickets/:id` | one ticket |
+-| `PATCH /api/tickets/:id` | change any of the create fields, and `status` |
++| `PATCH /api/tickets/:id` | change any of the create fields, and `status`; `labelChanges` (`{ "add": [], "remove": [] }`) puts labels on and takes them off, and leaves the others |
+ | `GET /api/tickets/:id/comments` | comments, oldest first |
+ | `POST /api/tickets/:id/comments` | `{ "body": "..." }` as the `X-User-Id` user → 201 |
+ | `GET /api/tickets/:id/activity` | the ticket's history, oldest first |
+@@ -82,6 +82,10 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/users` | the team, including people who left (`active: false`) |
+ | `PATCH /api/users/:id` | `{ "active": false }` when someone leaves |
+ | `GET /api/labels` | labels in use, sorted |
++| `GET /api/labels/usage` | the same with how many tickets have each: `[{ "name": "vpn", "tickets": 3 }]`; the next three answer with it too |
++| `PATCH /api/labels/:name` | `{ "name": "remote" }` renames the label on every ticket |
++| `POST /api/labels/:name/merge` | `{ "into": "network" }` puts the other label in its place |
++| `DELETE /api/labels/:name` | takes the label off every ticket |
+ | `GET /api/summary` | the dashboard's counts of tickets that are not done |
+ | `GET /api/outbox` | emails queued for requesters, newest first; `ticketId` narrows it |
+ | `GET /api/reports/sla?month=2026-03` | met and breached targets of the tickets resolved in a month |
+diff --git a/server/src/app.ts b/server/src/app.ts
+index ac42f20..a3924ea 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -14,6 +14,7 @@ import { registerCommentRoutes } from './routes/comments.ts';
+ import { registerDashboardRoutes } from './routes/dashboard.ts';
+ import { registerDirectoryRoutes } from './routes/directory.ts';
+ import { registerExportRoutes } from './routes/export.ts';
++import { registerLabelRoutes } from './routes/labels.ts';
+ import { registerPortalRoutes } from './routes/portal.ts';
+ import { registerReportRoutes } from './routes/reports.ts';
+ import { registerTicketRoutes } from './routes/tickets.ts';
+@@ -45,6 +46,7 @@ export function createApp(options: AppOptions = {}): RequestListener {
+   const router = new Router();
+   registerDirectoryRoutes(router, repos);
+   registerUserRoutes(router, services);
++  registerLabelRoutes(router, services);
+   // Before the ticket routes, which would read "export.csv" as a ticket id.
+   registerExportRoutes(router, repos);
+   registerTicketRoutes(router, services, repos);
+diff --git a/server/src/repositories/memory/db.ts b/server/src/repositories/memory/db.ts
+index 9de8b7e..d897b82 100644
+--- a/server/src/repositories/memory/db.ts
++++ b/server/src/repositories/memory/db.ts
+@@ -1,4 +1,5 @@
+ import type { ActivityEvent, Comment, OutboxEmail, Ticket, TimeEntry, User } from '../../../../shared/types.ts';
++import type { Label } from '../types.ts';
+ 
+ /** The in-memory tables behind the repositories. One per app instance. */
+ export interface MemoryDb {
+@@ -8,7 +9,10 @@ export interface MemoryDb {
+   activity: Map<number, ActivityEvent>;
+   timeEntries: Map<number, TimeEntry>;
+   outbox: Map<number, OutboxEmail>;
+-  sequences: { ticket: number; comment: number; activity: number; timeEntry: number; email: number };
++  labels: Map<number, Label>;
++  /** Which labels a ticket has, by id. The names on the ticket itself are filled in when it is read. */
++  ticketLabels: Map<number, number[]>;
++  sequences: { ticket: number; comment: number; activity: number; timeEntry: number; email: number; label: number };
+ }
+ 
+ export function createMemoryDb(): MemoryDb {
+@@ -19,6 +23,8 @@ export function createMemoryDb(): MemoryDb {
+     activity: new Map(),
+     timeEntries: new Map(),
+     outbox: new Map(),
+-    sequences: { ticket: 0, comment: 0, activity: 0, timeEntry: 0, email: 0 },
++    labels: new Map(),
++    ticketLabels: new Map(),
++    sequences: { ticket: 0, comment: 0, activity: 0, timeEntry: 0, email: 0, label: 0 },
+   };
+ }
+diff --git a/server/src/repositories/memory/index.ts b/server/src/repositories/memory/index.ts
+index 73391fd..2b84852 100644
+--- a/server/src/repositories/memory/index.ts
++++ b/server/src/repositories/memory/index.ts
+@@ -2,6 +2,7 @@ import type { Repositories } from '../types.ts';
+ import { createActivityRepository } from './activityRepository.ts';
+ import { createCommentRepository } from './commentRepository.ts';
+ import { createMemoryDb, type MemoryDb } from './db.ts';
++import { createLabelRepository } from './labelRepository.ts';
+ import { createOutboxRepository } from './outboxRepository.ts';
+ import { createTicketRepository } from './ticketRepository.ts';
+ import { createTimeEntryRepository } from './timeEntryRepository.ts';
+@@ -16,5 +17,6 @@ export function createMemoryRepositories(db: MemoryDb = createMemoryDb()): Repos
+     activity: createActivityRepository(db),
+     time: createTimeEntryRepository(db),
+     outbox: createOutboxRepository(db),
++    labels: createLabelRepository(db),
+   };
+ }
+diff --git a/server/src/repositories/memory/labelRepository.ts b/server/src/repositories/memory/labelRepository.ts
+new file mode 100644
+index 0000000..ee18f62
+--- /dev/null
++++ b/server/src/repositories/memory/labelRepository.ts
+@@ -0,0 +1,53 @@
++import type { LabelUse } from '../../../../shared/types.ts';
++import type { Label, LabelRepository } from '../types.ts';
++import type { MemoryDb } from './db.ts';
++
++export function nameOf(label: Label): string {
++  return label.names.at(-1)!;
++}
++
++export function findLabel(db: MemoryDb, name: string): Label | undefined {
++  return [...db.labels.values()].find((label) => label.names.includes(name));
++}
++
++export function labelsOnTickets(db: MemoryDb): LabelUse[] {
++  const uses = [...db.labels.values()].map((label) => ({
++    name: nameOf(label),
++    tickets: [...db.ticketLabels.values()].filter((ids) => ids.includes(label.id)).length,
++  }));
++  return uses.filter(({ tickets }) => tickets > 0).sort((a, b) => (a.name < b.name ? -1 : 1));
++}
++
++export function createLabelRepository(db: MemoryDb): LabelRepository {
++  function relink(id: number, into: number[]): void {
++    for (const [ticketId, ids] of db.ticketLabels) {
++      if (ids.includes(id)) db.ticketLabels.set(ticketId, [...new Set(ids.flatMap((other) => (other === id ? into : [other])))]);
++    }
++  }
++
++  return {
++    list: () => labelsOnTickets(db),
++    find: (name) => findLabel(db, name),
++    isOnTickets: ({ id }) => [...db.ticketLabels.values()].some((ids) => ids.includes(id)),
++
++    rename({ id }, name) {
++      for (const label of db.labels.values()) {
++        label.names = label.names.filter((other) => other !== name);
++        if (label.names.length === 0 && label.id !== id) db.labels.delete(label.id);
++      }
++      db.labels.get(id)!.names.push(name);
++    },
++
++    merge({ id, names }, into) {
++      relink(id, [into.id]);
++      const target = db.labels.get(into.id)!;
++      target.names = [...names, ...target.names];
++      db.labels.delete(id);
++    },
++
++    remove({ id }) {
++      relink(id, []);
++      db.labels.delete(id);
++    },
++  };
++}
+diff --git a/server/src/repositories/memory/ticketRepository.ts b/server/src/repositories/memory/ticketRepository.ts
+index 3b4afb3..13661bf 100644
+--- a/server/src/repositories/memory/ticketRepository.ts
++++ b/server/src/repositories/memory/ticketRepository.ts
+@@ -1,7 +1,9 @@
++import { cleanLabel } from '../../../../shared/labels.ts';
+ import { UNASSIGNED, type SortKey } from '../../../../shared/query.ts';
+ import type { Ticket, TicketSummary } from '../../../../shared/types.ts';
+ import type { TicketFilter, TicketRepository } from '../types.ts';
+ import type { MemoryDb } from './db.ts';
++import { findLabel, labelsOnTickets, nameOf } from './labelRepository.ts';
+ 
+ type Comparator = (a: Ticket, b: Ticket) => number;
+ 
+@@ -39,38 +41,57 @@ function toSummary(ticket: Ticket): TicketSummary {
+ }
+ 
+ export function createTicketRepository(db: MemoryDb): TicketRepository {
++  /** The ids behind the names, each once; a name that no label has or had makes a new one. */
++  function link(ticket: Ticket): void {
++    const ids = ticket.labels.map((name) => {
++      const known = findLabel(db, name);
++      if (known) return known.id;
++      db.sequences.label += 1;
++      db.labels.set(db.sequences.label, { id: db.sequences.label, names: [name] });
++      return db.sequences.label;
++    });
++    db.ticketLabels.set(ticket.id, [...new Set(ids)]);
++  }
++
++  function read(stored: Ticket): Ticket {
++    const labels = (db.ticketLabels.get(stored.id) ?? []).map((id) => nameOf(db.labels.get(id)!));
++    return { ...structuredClone(stored), labels };
++  }
++
+   return {
+     insert(data) {
+       db.sequences.ticket += 1;
+       const ticket: Ticket = { ...structuredClone(data), id: db.sequences.ticket };
+       db.tickets.set(ticket.id, ticket);
+-      return structuredClone(ticket);
++      link(ticket);
++      return read(ticket);
+     },
+ 
+     update(ticket) {
+       if (!db.tickets.has(ticket.id)) throw new Error(`Ticket ${ticket.id} does not exist`);
+       db.tickets.set(ticket.id, structuredClone(ticket));
+-      return structuredClone(ticket);
++      link(ticket);
++      return read(ticket);
+     },
+ 
+     findById(id) {
+       const ticket = db.tickets.get(id);
+-      return ticket ? structuredClone(ticket) : undefined;
++      return ticket ? read(ticket) : undefined;
+     },
+ 
+     search(filter, sort) {
++      // Saved addresses and lists left open still ask for the name a label had.
++      const asked = filter.label ? findLabel(db, cleanLabel(filter.label)) : undefined;
++      const today = asked ? { ...filter, label: nameOf(asked) } : filter;
+       return [...db.tickets.values()]
+-        .filter((ticket) => matches(ticket, filter))
++        .map(read)
++        .filter((ticket) => matches(ticket, today))
+         .sort(COMPARATORS[sort])
+         .map(toSummary);
+     },
+ 
+     labelsInUse() {
+-      const labels = new Set<string>();
+-      for (const ticket of db.tickets.values()) {
+-        for (const label of ticket.labels) labels.add(label);
+-      }
+-      return [...labels].sort();
++      return labelsOnTickets(db).map(({ name }) => name);
+     },
+   };
+ }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..9f838a7 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,5 +1,5 @@
+ import type { SortKey } from '../../../shared/query.ts';
+-import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
++import type { ActivityEvent, Comment, LabelUse, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+   status?: Status;
+@@ -48,6 +48,25 @@ export interface OutboxRepository {
+   list(filter?: { ticketId?: number }): OutboxEmail[];
+ }
+ 
++/** A label with every name it has had. The last one is its name today; no two labels share any. */
++export interface Label {
++  id: number;
++  names: string[];
++}
++
++export interface LabelRepository {
++  /** The labels on tickets, by name. */
++  list(): LabelUse[];
++  /** The label with this name, today or once, or undefined. */
++  find(name: string): Label | undefined;
++  isOnTickets(label: Label): boolean;
++  /** Gives the label a new name; a label nobody uses that had the name loses it. */
++  rename(label: Label, name: string): void;
++  /** Puts `into` on every ticket of the label, and gives it the label's names to answer to. */
++  merge(label: Label, into: Label): void;
++  remove(label: Label): void;
++}
++
+ export interface Repositories {
+   tickets: TicketRepository;
+   comments: CommentRepository;
+@@ -55,4 +74,5 @@ export interface Repositories {
+   activity: ActivityRepository;
+   time: TimeEntryRepository;
+   outbox: OutboxRepository;
++  labels: LabelRepository;
+ }
+diff --git a/server/src/routes/labels.ts b/server/src/routes/labels.ts
+new file mode 100644
+index 0000000..35c0e48
+--- /dev/null
++++ b/server/src/routes/labels.ts
+@@ -0,0 +1,21 @@
++import type { Router } from '../http/router.ts';
++import type { Services } from '../services/index.ts';
++
++export function registerLabelRoutes(router: Router, services: Services): void {
++  router.get('/api/labels/usage', () => ({ body: services.labels.list() }));
++
++  router.patch('/api/labels/:name', async ({ params, body }) => {
++    services.labels.rename(params.name, await body());
++    return { body: services.labels.list() };
++  });
++
++  router.post('/api/labels/:name/merge', async ({ params, body }) => {
++    services.labels.merge(params.name, await body());
++    return { body: services.labels.list() };
++  });
++
++  router.delete('/api/labels/:name', ({ params }) => {
++    services.labels.remove(params.name);
++    return { body: services.labels.list() };
++  });
++}
+diff --git a/server/src/services/index.ts b/server/src/services/index.ts
+index d513762..3187d83 100644
+--- a/server/src/services/index.ts
++++ b/server/src/services/index.ts
+@@ -2,6 +2,7 @@ import type { Clock } from '../clock.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
+ import { createCommentService, type CommentService } from './commentService.ts';
++import { createLabelService, type LabelService } from './labelService.ts';
+ import { createSummaryService, type SummaryService } from './summaryService.ts';
+ import { createTicketService, type TicketService } from './ticketService.ts';
+ import { createTimeService, type TimeService } from './timeService.ts';
+@@ -10,6 +11,7 @@ import { createUserService, type UserService } from './userService.ts';
+ export interface Services {
+   tickets: TicketService;
+   comments: CommentService;
++  labels: LabelService;
+   time: TimeService;
+   users: UserService;
+   summary: SummaryService;
+@@ -19,6 +21,7 @@ export function createServices(repos: Repositories, clock: Clock, bus: EventBus)
+   return {
+     tickets: createTicketService(repos, clock, bus),
+     comments: createCommentService(repos, clock, bus),
++    labels: createLabelService(repos),
+     time: createTimeService(repos, clock, bus),
+     users: createUserService(repos),
+     summary: createSummaryService(repos, clock, bus),
+diff --git a/server/src/services/labelService.ts b/server/src/services/labelService.ts
+new file mode 100644
+index 0000000..7cbb068
+--- /dev/null
++++ b/server/src/services/labelService.ts
+@@ -0,0 +1,49 @@
++import { cleanLabel, isLabel, LABEL_MESSAGES } from '../../../shared/labels.ts';
++import type { LabelUse } from '../../../shared/types.ts';
++import { NotFoundError, ValidationError } from '../errors.ts';
++import type { Label, Repositories } from '../repositories/types.ts';
++
++export interface LabelService {
++  list(): LabelUse[];
++  rename(name: string, raw: unknown): void;
++  merge(name: string, raw: unknown): void;
++  remove(name: string): void;
++}
++
++function field(raw: unknown, name: string): string {
++  const value = (raw as Record<string, unknown> | null | undefined)?.[name];
++  return typeof value === 'string' ? cleanLabel(value) : '';
++}
++
++export function createLabelService({ labels }: Pick<Repositories, 'labels'>): LabelService {
++  function requireLabel(name: string): Label {
++    const label = labels.find(cleanLabel(name));
++    if (!label || !labels.isOnTickets(label)) throw new NotFoundError(`The label ${name} is not on any ticket.`);
++    return label;
++  }
++
++  return {
++    list: () => labels.list(),
++
++    rename(raw, input) {
++      const label = requireLabel(raw);
++      const name = field(input, 'name');
++      if (!isLabel(name)) throw new ValidationError({ name: LABEL_MESSAGES.invalid });
++      const other = labels.find(name);
++      // A name a label once had is free; only the one it has today is taken.
++      if (other && other.id !== label.id && other.names.at(-1) === name && labels.isOnTickets(other)) {
++        throw new ValidationError({ name: LABEL_MESSAGES.taken });
++      }
++      labels.rename(label, name);
++    },
++
++    merge(raw, input) {
++      const [label, into] = [requireLabel(raw), requireLabel(field(input, 'into'))];
++      if (label.id !== into.id) labels.merge(label, into);
++    },
++
++    remove(raw) {
++      labels.remove(requireLabel(raw));
++    },
++  };
++}
+diff --git a/server/src/services/labels.ts b/server/src/services/labels.ts
+deleted file mode 100644
+index 44756a1..0000000
+--- a/server/src/services/labels.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-const LABEL = /^[a-z0-9-]{1,24}$/;
+-
+-/** Trims labels and drops repeats, keeping the first spelling's position. */
+-export function normalizeLabels(labels: string[]): string[] {
+-  const seen = new Set<string>();
+-  const result: string[] = [];
+-  for (const raw of labels) {
+-    const label = raw.trim();
+-    if (label === '') continue;
+-    if (!LABEL.test(label)) throw new Error(`Invalid label: ${label}`);
+-    if (seen.has(label)) continue;
+-    seen.add(label);
+-    result.push(label);
+-  }
+-  return result;
+-}
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..adba9d7 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -1,14 +1,14 @@
+ import type { ParsedTicketQuery } from '../../../shared/query.ts';
++import { cleanLabel, cleanLabels } from '../../../shared/labels.ts';
+ import { computeSlaDueAt } from '../../../shared/sla.ts';
+ import { STATUS_LABELS, canTransition, isDone } from '../../../shared/status.ts';
+ import type { Page, Ticket, TicketSummary } from '../../../shared/types.ts';
+-import { MESSAGES, validateTicketInput, validateTicketPatch } from '../../../shared/validation.ts';
++import { LIMITS, MESSAGES, validateTicketInput, validateTicketPatch } from '../../../shared/validation.ts';
+ import type { Clock } from '../clock.ts';
+ import { NotFoundError, TransitionError, ValidationError } from '../errors.ts';
+ import type { EventBus } from '../events.ts';
+ import { paginate } from '../http/paginate.ts';
+ import type { Repositories } from '../repositories/types.ts';
+-import { normalizeLabels } from './labels.ts';
+ 
+ export interface TicketService {
+   list(query: ParsedTicketQuery): Page<TicketSummary>;
+@@ -36,6 +36,15 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+     return actorId && repos.users.findById(actorId) ? actorId : null;
+   }
+ 
++  /** The ticket's labels of now without the ones taken off in the form, and with the ones written there. */
++  function changedLabels(ticket: Ticket, { add, remove }: { add: string[]; remove: string[] }): string[] {
++    const off = new Set(remove.map((name) => repos.labels.find(cleanLabel(name))?.id));
++    const left = ticket.labels.filter((name) => !off.has(repos.labels.find(name)?.id));
++    const labels = [...new Set([...left, ...cleanLabels(add)])];
++    if (labels.length > LIMITS.labelsMax) throw new ValidationError({ labels: MESSAGES.labelsCount });
++    return labels;
++  }
++
+   return {
+     list(query) {
+       const { page, pageSize, sort, ...filter } = query;
+@@ -59,7 +68,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         requester: input.requester,
+         priority: input.priority,
+         assigneeId: input.assigneeId ?? null,
+-        labels: normalizeLabels(input.labels ?? []),
++        labels: cleanLabels(input.labels ?? []),
+         status: 'open',
+         createdAt: now,
+         updatedAt: now,
+@@ -85,7 +94,8 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+       // The SLA target stays as it was set at creation (CONTRIBUTING.md, "SLA rules").
+       if (patch.priority !== undefined) next.priority = patch.priority;
+       if (patch.assigneeId !== undefined) next.assigneeId = patch.assigneeId;
+-      if (patch.labels !== undefined) next.labels = normalizeLabels(patch.labels);
++      if (patch.labels !== undefined) next.labels = cleanLabels(patch.labels);
++      if (patch.labelChanges !== undefined) next.labels = changedLabels(ticket, patch.labelChanges);
+ 
+       if (patch.status !== undefined && patch.status !== ticket.status) {
+         if (!canTransition(ticket.status, patch.status)) {
+diff --git a/server/test/labels.api.test.ts b/server/test/labels.api.test.ts
+new file mode 100644
+index 0000000..d95a946
+--- /dev/null
++++ b/server/test/labels.api.test.ts
+@@ -0,0 +1,62 @@
++import assert from 'node:assert/strict';
++import { afterEach, beforeEach, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++describe('labels API', () => {
++  let api: TestApi;
++
++  beforeEach(async () => {
++    api = await startApi();
++  });
++
++  afterEach(async () => {
++    await api.close();
++  });
++
++  const ticket = async (labels: string[]): Promise<number> => (await api.request('POST', '/api/tickets', { ...validTicket, labels })).body.id;
++  const labelsOf = async (id: number) => (await api.request('GET', `/api/tickets/${id}`)).body.labels;
++  const rename = (name: string, to: string) => api.request('PATCH', `/api/labels/${name}`, { name: to });
++  const found = async (label: string) => (await api.request('GET', `/api/tickets?label=${label}`)).body.total;
++
++  it('renames a label everywhere, and the old names stand for the new one', async () => {
++    const id = await ticket(['vpn', 'network']);
++    assert.deepEqual((await rename('vpn', 'remote')).body, [{ name: 'network', tickets: 1 }, { name: 'remote', tickets: 1 }]);
++    await rename('remote', ' Tunnel ');
++    assert.deepEqual(await labelsOf(id), ['tunnel', 'network']);
++    assert.deepEqual([await found('vpn'), await found('remote'), await found('tunnel')], [1, 1, 1]);
++    assert.deepEqual(await labelsOf(await ticket(['vpn'])), ['tunnel']);
++  });
++
++  it('gives a label a name back that it had', async () => {
++    const id = await ticket(['vpn']);
++    await rename('vpn', 'remote');
++    await rename('remote', 'vpn');
++    assert.deepEqual(await labelsOf(id), ['vpn']);
++    assert.deepEqual([await found('vpn'), await found('remote')], [1, 1]);
++  });
++
++  it('merges two labels into one, once per ticket, without touching the ticket', async () => {
++    const id = await ticket(['vpn', 'network']);
++    const before = (await api.request('GET', `/api/tickets/${id}`)).body;
++    api.clock.advance(60_000);
++    await api.request('POST', '/api/labels/vpn/merge', { into: 'network' });
++    assert.deepEqual((await api.request('GET', `/api/tickets/${id}`)).body, { ...before, labels: ['network'] });
++    assert.equal((await api.request('GET', `/api/tickets/${id}/activity`)).body.length, 1);
++  });
++
++  it('keeps a removed label off a ticket that was open for editing', async () => {
++    const id = await ticket(['vpn', 'network']);
++    await api.request('DELETE', '/api/labels/vpn');
++    await api.request('PATCH', `/api/tickets/${id}`, { labelChanges: { add: ['urgent'], remove: [] } });
++    assert.deepEqual(await labelsOf(id), ['network', 'urgent']);
++    await api.request('PATCH', `/api/tickets/${id}`, { labelChanges: { add: ['vpn'], remove: [] } });
++    assert.deepEqual(await labelsOf(id), ['network', 'urgent', 'vpn']);
++  });
++
++  it('refuses names that cannot be one, and names in use', async () => {
++    await ticket(['vpn', 'network']);
++    assert.equal((await rename('vpn', 'v p n')).body.error.fields.name, "This can't be a label.");
++    assert.equal((await rename('vpn', 'Network')).body.error.fields.name, 'There is a label with this name already.');
++    assert.equal(await found('vpn'), 1);
++  });
++});
+diff --git a/shared/labels.ts b/shared/labels.ts
+new file mode 100644
+index 0000000..0572dd6
+--- /dev/null
++++ b/shared/labels.ts
+@@ -0,0 +1,22 @@
++// How a label is written. The page that tidies them up, the ticket forms and the server share this.
++
++const LABEL = /^[a-z0-9-]{1,24}$/;
++
++export const LABEL_MESSAGES = {
++  invalid: "This can't be a label.",
++  taken: 'There is a label with this name already.',
++} as const;
++
++/** Capitals and spaces around a label make no difference. */
++export function cleanLabel(raw: string): string {
++  return raw.trim().toLowerCase();
++}
++
++export function isLabel(label: string): boolean {
++  return LABEL.test(label);
++}
++
++/** What was typed as a list of labels: cleaned, without blanks, each one once. */
++export function cleanLabels(raw: readonly string[]): string[] {
++  return [...new Set(raw.map(cleanLabel))].filter((label) => label !== '');
++}
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..890712b 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -64,6 +64,14 @@ export interface TicketPatch {
+   assigneeId?: string | null;
+   labels?: string[];
+   status?: Status;
++  /** Labels to put on and take off, instead of the whole list: the others stay as they are by now. */
++  labelChanges?: { add: string[]; remove: string[] };
++}
++
++/** A label and how many tickets have it. */
++export interface LabelUse {
++  name: string;
++  tickets: number;
+ }
+ 
+ export interface CommentInput {
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..15641d1 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -1,6 +1,7 @@
+ // Validation rules shared by the API and the forms. Messages are shown to people as they are.
+ import { PRIORITIES, STATUSES } from './types.ts';
+ import { parseDuration } from './duration.ts';
++import { cleanLabel, isLabel, LABEL_MESSAGES } from './labels.ts';
+ import type { CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
+ 
+ export type FieldErrors = Record<string, string>;
+@@ -82,10 +83,17 @@ function checkLabels(value: unknown): string | undefined {
+   if (!Array.isArray(value) || value.some((label) => typeof label !== 'string')) {
+     return MESSAGES.labels;
+   }
+-  if (value.length > LIMITS.labelsMax) return MESSAGES.labelsCount;
++  const labels = value.map(cleanLabel).filter((label) => label !== '');
++  if (labels.some((label) => !isLabel(label))) return LABEL_MESSAGES.invalid;
++  if (labels.length > LIMITS.labelsMax) return MESSAGES.labelsCount;
+   return undefined;
+ }
+ 
++function checkLabelChanges(value: unknown): string | undefined {
++  if (!isRecord(value)) return MESSAGES.labels;
++  return checkLabels(value.add) ?? checkLabels(value.remove);
++}
++
+ type Checks = Record<string, (value: unknown) => string | undefined>;
+ 
+ const TICKET_CHECKS: Checks = {
+@@ -132,7 +140,7 @@ export function validateTicketInput(raw: unknown): ValidationResult<TicketInput>
+ 
+ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch> {
+   if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
+-  const errors = run(raw, { ...TICKET_CHECKS, status: checkStatus }, []);
++  const errors = run(raw, { ...TICKET_CHECKS, status: checkStatus, labelChanges: checkLabelChanges }, []);
+   if (Object.keys(errors).length > 0) return { ok: false, errors };
+   const patch: TicketPatch = {};
+   if (raw.title !== undefined) patch.title = (raw.title as string).trim();
+@@ -141,6 +149,7 @@ export function validateTicketPatch(raw: unknown): ValidationResult<TicketPatch>
+   if (raw.priority !== undefined) patch.priority = raw.priority as Priority;
+   if (raw.assigneeId !== undefined) patch.assigneeId = raw.assigneeId as string | null;
+   if (raw.labels !== undefined) patch.labels = raw.labels as string[];
++  if (raw.labelChanges !== undefined) patch.labelChanges = raw.labelChanges as TicketPatch['labelChanges'];
+   if (raw.status !== undefined) patch.status = raw.status as Status;
+   return { ok: true, value: patch };
+ }
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 1d2cdf0..fae2956 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -5,6 +5,7 @@ import { ClockProvider, type Now } from './hooks/useClock.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
++import { LabelsPage } from './pages/LabelsPage.tsx';
+ import { NewTicketPage } from './pages/NewTicketPage.tsx';
+ import { NotFoundPage } from './pages/NotFoundPage.tsx';
+ import { OutboxPage } from './pages/OutboxPage.tsx';
+@@ -32,6 +33,7 @@ function Routes() {
+   if (matchPath('/tickets/new', path)) return <NewTicketPage />;
+   if (matchPath('/dashboard', path)) return <DashboardPage />;
+   if (matchPath('/reports', path)) return <ReportsPage />;
++  if (matchPath('/labels', path)) return <LabelsPage />;
+   if (matchPath('/team', path)) return <TeamPage />;
+   if (matchPath('/outbox', path)) return <OutboxPage />;
+   const edit = ticketId(matchPath('/tickets/:id/edit', path));
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..71e26b0 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -5,6 +5,7 @@ import type {
+   ApiErrorBody,
+   Comment,
+   CommentInput,
++  LabelUse,
+   OutboxEmail,
+   Page,
+   PortalTicket,
+@@ -57,6 +58,11 @@ export interface ApiClient {
+   listUsers(): Promise<User[]>;
+   updateUser(id: string, patch: UserPatch): Promise<User>;
+   listLabels(): Promise<string[]>;
++  /** The labels with how many tickets have each; every change of a label answers with them too. */
++  listLabelUse(): Promise<LabelUse[]>;
++  renameLabel(name: string, to: string): Promise<LabelUse[]>;
++  mergeLabel(name: string, into: string): Promise<LabelUse[]>;
++  removeLabel(name: string): Promise<LabelUse[]>;
+   getSummary(): Promise<Summary>;
+   listOutbox(): Promise<OutboxEmail[]>;
+   /** The ticket as its requester sees it on the portal. */
+@@ -128,6 +134,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     listUsers: () => request('GET', '/api/users'),
+     updateUser: (id, patch) => request('PATCH', `/api/users/${encodeURIComponent(id)}`, patch),
+     listLabels: () => request('GET', '/api/labels'),
++    listLabelUse: () => request('GET', '/api/labels/usage'),
++    renameLabel: (name, to) => request('PATCH', `/api/labels/${encodeURIComponent(name)}`, { name: to }),
++    mergeLabel: (name, into) => request('POST', `/api/labels/${encodeURIComponent(name)}/merge`, { into }),
++    removeLabel: (name) => request('DELETE', `/api/labels/${encodeURIComponent(name)}`),
+     getSummary: () => request('GET', '/api/summary'),
+     listOutbox: () => request('GET', '/api/outbox'),
+     getPortalTicket: (ticketId, requester) =>
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..a7c93e7 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -18,6 +18,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/tickets">Tickets</Link>
+           <Link to="/tickets/new">New ticket</Link>
+           <Link to="/reports">Reports</Link>
++          <Link to="/labels">Labels</Link>
+           <Link to="/team">Team</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
+diff --git a/web/src/components/TicketFilters.tsx b/web/src/components/TicketFilters.tsx
+index 030a7be..51c6cb0 100644
+--- a/web/src/components/TicketFilters.tsx
++++ b/web/src/components/TicketFilters.tsx
+@@ -3,6 +3,8 @@ import { PRIORITY_LABELS } from '../../../shared/priority.ts';
+ import { SORT_KEYS, UNASSIGNED, type SortKey, type TicketQuery } from '../../../shared/query.ts';
+ import { STATUS_LABELS } from '../../../shared/status.ts';
+ import { PRIORITIES, STATUSES, type Priority, type Status } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { useAsync } from '../hooks/useAsync.ts';
+ import { useUsers } from '../hooks/useUsers.tsx';
+ 
+ const SORT_LABELS: Record<SortKey, string> = {
+@@ -18,7 +20,9 @@ interface TicketFiltersProps {
+ }
+ 
+ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
++  const api = useApi();
+   const { users } = useUsers();
++  const { data: labels = [] } = useAsync(() => api.listLabels(), 'labels');
+   const [text, setText] = useState(value.q ?? '');
+ 
+   function update(patch: Partial<TicketQuery>) {
+@@ -81,6 +85,18 @@ export function TicketFilters({ value, onChange }: TicketFiltersProps) {
+         </select>
+       </label>
+ 
++      <label>
++        Label
++        <select value={value.label ?? ''} onChange={(event) => update({ label: event.target.value || undefined })}>
++          <option value="">Any label</option>
++          {labels.map((label) => (
++            <option key={label} value={label}>
++              {label}
++            </option>
++          ))}
++        </select>
++      </label>
++
+       <label>
+         Sort by
+         <select value={value.sort ?? 'newest'} onChange={(event) => update({ sort: event.target.value as SortKey })}>
+diff --git a/web/src/components/TicketForm.tsx b/web/src/components/TicketForm.tsx
+index 11b293c..d472e7c 100644
+--- a/web/src/components/TicketForm.tsx
++++ b/web/src/components/TicketForm.tsx
+@@ -105,7 +105,7 @@ export function TicketForm({ initialValues, submitLabel, onSubmit, onCancel }: T
+         )}
+       </FormField>
+ 
+-      <FormField label="Labels" hint="Separate labels with commas, for example: vpn, hardware">
++      <FormField label="Labels" hint="Separate labels with commas, for example: vpn, hardware" error={errors.labels}>
+         {(control) => <input {...control} value={values.labels} onChange={(event) => set('labels', event.target.value)} />}
+       </FormField>
+ 
+diff --git a/web/src/pages/EditTicketPage.tsx b/web/src/pages/EditTicketPage.tsx
+index b0e0743..049c7dc 100644
+--- a/web/src/pages/EditTicketPage.tsx
++++ b/web/src/pages/EditTicketPage.tsx
+@@ -1,3 +1,4 @@
++import { cleanLabels } from '../../../shared/labels.ts';
+ import { useApi } from '../api/ApiContext.tsx';
+ import { ErrorMessage } from '../components/ErrorMessage.tsx';
+ import { Loading } from '../components/Loading.tsx';
+@@ -21,7 +22,12 @@ export function EditTicketPage({ id }: { id: number }) {
+           initialValues={formValuesFromTicket(ticket.data)}
+           submitLabel="Save changes"
+           onSubmit={async (input) => {
+-            await api.updateTicket(id, input);
++            const { labels: written = [], ...rest } = input;
++            const before = ticket.data.labels;
++            const labels = cleanLabels(written);
++            const add = labels.filter((label) => !before.includes(label));
++            const remove = before.filter((label) => !labels.includes(label));
++            await api.updateTicket(id, add.length + remove.length > 0 ? { ...rest, labelChanges: { add, remove } } : rest);
+             navigate(`/tickets/${id}`);
+           }}
+           onCancel={() => navigate(`/tickets/${id}`)}
+diff --git a/web/src/pages/LabelsPage.tsx b/web/src/pages/LabelsPage.tsx
+new file mode 100644
+index 0000000..1726d52
+--- /dev/null
++++ b/web/src/pages/LabelsPage.tsx
+@@ -0,0 +1,134 @@
++import { useEffect, useState, type FormEvent } from 'react';
++import type { LabelUse } from '../../../shared/types.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError } from '../api/client.ts';
++import { ErrorMessage } from '../components/ErrorMessage.tsx';
++import { FormField } from '../components/FormField.tsx';
++import { Loading } from '../components/Loading.tsx';
++
++type Editing = { name: string; action: 'rename' | 'merge' };
++
++export function LabelsPage() {
++  const api = useApi();
++  const [labels, setLabels] = useState<LabelUse[]>();
++  const [failure, setFailure] = useState<unknown>();
++  const [editing, setEditing] = useState<Editing>();
++
++  useEffect(() => {
++    api.listLabelUse().then(setLabels, setFailure);
++  }, [api]);
++
++  async function change(request: Promise<LabelUse[]>) {
++    setFailure(undefined);
++    setLabels(await request);
++    setEditing(undefined);
++  }
++
++  return (
++    <section>
++      <h1>Labels</h1>
++      <p>An old name stands for the new one from then on, in saved addresses and when someone types it.</p>
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      {labels === undefined && failure === undefined && <Loading label="Loading labels…" />}
++      {labels?.length === 0 && <p className="empty">No ticket has a label.</p>}
++      {labels && labels.length > 0 && (
++        <table aria-label="Labels">
++          <thead>
++            <tr>
++              <th scope="col">Label</th>
++              <th scope="col">Tickets</th>
++              <th scope="col">
++                <span className="visually-hidden">Actions</span>
++              </th>
++            </tr>
++          </thead>
++          <tbody>
++            {labels.map(({ name, tickets }) => (
++              <tr key={name}>
++                <td>{name}</td>
++                <td>{tickets}</td>
++                <td>
++                  {editing?.name === name ? (
++                    <LabelForm
++                      key={editing.action}
++                      action={editing.action}
++                      others={labels.filter((label) => label.name !== name).map((label) => label.name)}
++                      onSave={(value) => change(editing.action === 'rename' ? api.renameLabel(name, value) : api.mergeLabel(name, value))}
++                      onCancel={() => setEditing(undefined)}
++                    />
++                  ) : (
++                    <div className="actions">
++                      <button type="button" aria-label={`Rename ${name}`} onClick={() => setEditing({ name, action: 'rename' })}>
++                        Rename
++                      </button>
++                      <button type="button" aria-label={`Merge ${name}`} onClick={() => setEditing({ name, action: 'merge' })}>
++                        Merge
++                      </button>
++                      <button type="button" aria-label={`Remove ${name}`} onClick={() => change(api.removeLabel(name)).catch(setFailure)}>
++                        Remove
++                      </button>
++                    </div>
++                  )}
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      )}
++    </section>
++  );
++}
++
++interface LabelFormProps {
++  action: Editing['action'];
++  others: string[];
++  onSave(value: string): Promise<void>;
++  onCancel(): void;
++}
++
++function LabelForm({ action, others, onSave, onCancel }: LabelFormProps) {
++  const [value, setValue] = useState(action === 'merge' ? (others[0] ?? '') : '');
++  const [error, setError] = useState<string>();
++  const [saving, setSaving] = useState(false);
++
++  async function onSubmit(event: FormEvent) {
++    event.preventDefault();
++    setError(undefined);
++    setSaving(true);
++    try {
++      await onSave(value);
++    } catch (failure) {
++      const messages = failure instanceof ApiError ? Object.values(failure.fields) : [];
++      setError(messages[0] ?? (failure as Error).message);
++      setSaving(false);
++    }
++  }
++
++  return (
++    <form onSubmit={onSubmit} noValidate>
++      {action === 'rename' ? (
++        <FormField label="New name" error={error}>
++          {(control) => <input {...control} value={value} autoFocus onChange={(event) => setValue(event.target.value)} />}
++        </FormField>
++      ) : (
++        <FormField label="Merge into" error={error}>
++          {(control) => (
++            <select {...control} value={value} onChange={(event) => setValue(event.target.value)}>
++              {others.map((name) => (
++                <option key={name}>{name}</option>
++              ))}
++            </select>
++          )}
++        </FormField>
++      )}
++      <div className="actions">
++        <button type="submit" disabled={saving}>
++          Save
++        </button>
++        <button type="button" onClick={onCancel}>
++          Cancel
++        </button>
++      </div>
++    </form>
++  );
++}
