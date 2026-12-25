@@ -1,0 +1,1097 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 9940897..408556d 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -57,10 +57,12 @@ Each of these has an owner outside this team. Talk to them before changing one.
+ 
+ The monthly SLA report and the customer service credits are computed from these fields.
+ 
+-1. `slaDueAt` is set once, when the ticket is created: `createdAt` plus the target
+-   for its priority (`shared/priority.ts`).
+-2. It is never recomputed afterwards. Editing the ticket, changing its priority,
+-   reassigning or reopening it leaves `slaDueAt` as it was.
++1. `slaDueAt` is set when the ticket is created: `createdAt` plus the target for its
++   priority (`shared/priority.ts`), counted only while the desk is open: Monday to
++   Friday, 8:00 to 17:00 in Berlin, except on the closed days (`shared/openingHours.ts`).
++2. Editing the ticket, changing its priority, reassigning or reopening it leaves
++   `slaDueAt` as it was. Only a change of the closed days moves it, and only on tickets
++   that are not resolved or closed: the others have been reported.
+ 3. A ticket resolved after `slaDueAt` counts as breached for good, even if it is
+    reopened and resolved again.
+ 4. The state shown to people comes from `slaState()` in `shared/sla.ts` and nowhere
+diff --git a/README.md b/README.md
+index 3412366..a96a2d1 100644
+--- a/README.md
++++ b/README.md
+@@ -82,6 +82,9 @@ All bodies are JSON. Errors look like this:
+ | `GET /api/users` | the team, including people who left (`active: false`) |
+ | `PATCH /api/users/:id` | `{ "active": false }` when someone leaves |
+ | `GET /api/labels` | labels in use, sorted |
++| `GET /api/closed-days` | the days the desk stays closed, earliest first |
++| `POST /api/closed-days` | `{ "date": "2026-05-01", "name": "May Day" }` → 201; moves the targets of tickets that are not done |
++| `DELETE /api/closed-days/:date` | takes a day off the list → 204; the targets move back |
+ | `GET /api/summary` | the dashboard's counts of tickets that are not done |
+ | `GET /api/outbox` | emails queued for requesters, newest first; `ticketId` narrows it |
+ | `GET /api/reports/sla?month=2026-03` | met and breached targets of the tickets resolved in a month |
+@@ -111,7 +114,8 @@ All bodies are JSON. Errors look like this:
+ ### SLA
+ 
+ Every ticket must be resolved within a target that depends on its priority: urgent 4
+-hours, high 8, normal 24, low 72. See "SLA rules" in [CONTRIBUTING.md](CONTRIBUTING.md).
++hours, high 8, normal 24, low 72. Only the time the desk is open counts: Monday to
++Friday, 8:00 to 17:00 in Berlin, except on the days listed under "Closed days". See "SLA rules" in [CONTRIBUTING.md](CONTRIBUTING.md).
+ 
+ ### Emails to requesters
+ 
+diff --git a/server/src/app.ts b/server/src/app.ts
+index ac42f20..992b088 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -10,6 +10,7 @@ import { consoleLogger, type Logger } from './logger.ts';
+ import { notifyRequesters } from './notifications/notifier.ts';
+ import { createPortalService } from './portal/portalService.ts';
+ import { createMemoryRepositories } from './repositories/memory/index.ts';
++import { registerClosedDayRoutes } from './routes/closedDays.ts';
+ import { registerCommentRoutes } from './routes/comments.ts';
+ import { registerDashboardRoutes } from './routes/dashboard.ts';
+ import { registerDirectoryRoutes } from './routes/directory.ts';
+@@ -45,6 +46,7 @@ export function createApp(options: AppOptions = {}): RequestListener {
+   const router = new Router();
+   registerDirectoryRoutes(router, repos);
+   registerUserRoutes(router, services);
++  registerClosedDayRoutes(router, services);
+   // Before the ticket routes, which would read "export.csv" as a ticket id.
+   registerExportRoutes(router, repos);
+   registerTicketRoutes(router, services, repos);
+diff --git a/server/src/events.ts b/server/src/events.ts
+index 8855369..c0bf2fa 100644
+--- a/server/src/events.ts
++++ b/server/src/events.ts
+@@ -5,7 +5,9 @@ export type DeskEvent =
+   | { type: 'ticket.created'; ticket: Ticket; actorId: string | null }
+   | { type: 'ticket.updated'; before: Ticket; after: Ticket; actorId: string | null }
+   | { type: 'comment.added'; ticket: Ticket; comment: Comment }
+-  | { type: 'time.logged'; ticket: Ticket; entry: TimeEntry };
++  | { type: 'time.logged'; ticket: Ticket; entry: TimeEntry }
++  /** The targets of the tickets that are not done have moved with them. */
++  | { type: 'closed-days.changed' };
+ 
+ export type Listener = (event: DeskEvent) => void;
+ 
+diff --git a/server/src/reports/slaReport.ts b/server/src/reports/slaReport.ts
+index 76e2846..0814e10 100644
+--- a/server/src/reports/slaReport.ts
++++ b/server/src/reports/slaReport.ts
+@@ -17,7 +17,7 @@ export function buildSlaReport(db: MemoryDb, month: string): SlaReport {
+       return r.priority === ticket.priority;
+     })!;
+     row.resolved += 1;
+-    if (slaState(ticket, new Date(ticket.resolvedAt)) === 'met') row.met += 1;
++    if (slaState(ticket, new Date(ticket.resolvedAt), [...db.closedDays.values()]) === 'met') row.met += 1;
+     else row.breached += 1;
+   });
+   return { month: month, rows: rows };
+diff --git a/server/src/reports/workloadReport.ts b/server/src/reports/workloadReport.ts
+index da9137e..8337e14 100644
+--- a/server/src/reports/workloadReport.ts
++++ b/server/src/reports/workloadReport.ts
+@@ -7,6 +7,7 @@ import { inMonth } from './month.ts';
+ 
+ export function buildWorkloadReport(db: MemoryDb, month: string): WorkloadReport {
+   var now = new Date();
++  var closedDays = [...db.closedDays.values()];
+   var rows: WorkloadRow[] = [];
+   db.users.forEach(function (user) {
+     if (!user.active) return;
+@@ -26,7 +27,7 @@ export function buildWorkloadReport(db: MemoryDb, month: string): WorkloadReport
+     var row = byUser.get(ticket.assigneeId);
+     if (!row) return;
+     row.open += 1;
+-    if (slaState(ticket, now) === 'breached') row.breached += 1;
++    if (slaState(ticket, now, closedDays) === 'breached') row.breached += 1;
+   });
+   db.timeEntries.forEach(function (entry) {
+     var row = byUser.get(entry.userId);
+diff --git a/server/src/repositories/memory/closedDayRepository.ts b/server/src/repositories/memory/closedDayRepository.ts
+new file mode 100644
+index 0000000..c234470
+--- /dev/null
++++ b/server/src/repositories/memory/closedDayRepository.ts
+@@ -0,0 +1,19 @@
++import type { ClosedDayRepository } from '../types.ts';
++import type { MemoryDb } from './db.ts';
++
++export function createClosedDayRepository(db: MemoryDb): ClosedDayRepository {
++  return {
++    list() {
++      return [...db.closedDays.values()].sort((a, b) => a.date.localeCompare(b.date)).map((day) => ({ ...day }));
++    },
++
++    insert(day) {
++      db.closedDays.set(day.date, { ...day });
++      return { ...day };
++    },
++
++    remove(date) {
++      db.closedDays.delete(date);
++    },
++  };
++}
+diff --git a/server/src/repositories/memory/db.ts b/server/src/repositories/memory/db.ts
+index 9de8b7e..6ad76d0 100644
+--- a/server/src/repositories/memory/db.ts
++++ b/server/src/repositories/memory/db.ts
+@@ -1,4 +1,4 @@
+-import type { ActivityEvent, Comment, OutboxEmail, Ticket, TimeEntry, User } from '../../../../shared/types.ts';
++import type { ActivityEvent, ClosedDay, Comment, OutboxEmail, Ticket, TimeEntry, User } from '../../../../shared/types.ts';
+ 
+ /** The in-memory tables behind the repositories. One per app instance. */
+ export interface MemoryDb {
+@@ -8,6 +8,7 @@ export interface MemoryDb {
+   activity: Map<number, ActivityEvent>;
+   timeEntries: Map<number, TimeEntry>;
+   outbox: Map<number, OutboxEmail>;
++  closedDays: Map<string, ClosedDay>;
+   sequences: { ticket: number; comment: number; activity: number; timeEntry: number; email: number };
+ }
+ 
+@@ -19,6 +20,7 @@ export function createMemoryDb(): MemoryDb {
+     activity: new Map(),
+     timeEntries: new Map(),
+     outbox: new Map(),
++    closedDays: new Map(),
+     sequences: { ticket: 0, comment: 0, activity: 0, timeEntry: 0, email: 0 },
+   };
+ }
+diff --git a/server/src/repositories/memory/index.ts b/server/src/repositories/memory/index.ts
+index 73391fd..3fdaf56 100644
+--- a/server/src/repositories/memory/index.ts
++++ b/server/src/repositories/memory/index.ts
+@@ -1,5 +1,6 @@
+ import type { Repositories } from '../types.ts';
+ import { createActivityRepository } from './activityRepository.ts';
++import { createClosedDayRepository } from './closedDayRepository.ts';
+ import { createCommentRepository } from './commentRepository.ts';
+ import { createMemoryDb, type MemoryDb } from './db.ts';
+ import { createOutboxRepository } from './outboxRepository.ts';
+@@ -16,5 +17,6 @@ export function createMemoryRepositories(db: MemoryDb = createMemoryDb()): Repos
+     activity: createActivityRepository(db),
+     time: createTimeEntryRepository(db),
+     outbox: createOutboxRepository(db),
++    closedDays: createClosedDayRepository(db),
+   };
+ }
+diff --git a/server/src/repositories/types.ts b/server/src/repositories/types.ts
+index 1f4adf2..dc8703a 100644
+--- a/server/src/repositories/types.ts
++++ b/server/src/repositories/types.ts
+@@ -1,5 +1,5 @@
+ import type { SortKey } from '../../../shared/query.ts';
+-import type { ActivityEvent, Comment, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
++import type { ActivityEvent, ClosedDay, Comment, OutboxEmail, Priority, Status, Ticket, TicketSummary, TimeEntry, User } from '../../../shared/types.ts';
+ 
+ export interface TicketFilter {
+   status?: Status;
+@@ -48,6 +48,13 @@ export interface OutboxRepository {
+   list(filter?: { ticketId?: number }): OutboxEmail[];
+ }
+ 
++export interface ClosedDayRepository {
++  /** Earliest first. */
++  list(): ClosedDay[];
++  insert(day: ClosedDay): ClosedDay;
++  remove(date: string): void;
++}
++
+ export interface Repositories {
+   tickets: TicketRepository;
+   comments: CommentRepository;
+@@ -55,4 +62,5 @@ export interface Repositories {
+   activity: ActivityRepository;
+   time: TimeEntryRepository;
+   outbox: OutboxRepository;
++  closedDays: ClosedDayRepository;
+ }
+diff --git a/server/src/routes/closedDays.ts b/server/src/routes/closedDays.ts
+new file mode 100644
+index 0000000..2b0bc11
+--- /dev/null
++++ b/server/src/routes/closedDays.ts
+@@ -0,0 +1,15 @@
++import type { Router } from '../http/router.ts';
++import type { Services } from '../services/index.ts';
++
++export function registerClosedDayRoutes(router: Router, services: Services): void {
++  router.get('/api/closed-days', () => ({ body: services.closedDays.list() }));
++
++  router.post('/api/closed-days', async ({ body }) => {
++    return { status: 201, body: services.closedDays.add(await body()) };
++  });
++
++  router.delete('/api/closed-days/:date', ({ params }) => {
++    services.closedDays.remove(params.date);
++    return { status: 204 };
++  });
++}
+diff --git a/server/src/routes/export.ts b/server/src/routes/export.ts
+index a796367..bceff80 100644
+--- a/server/src/routes/export.ts
++++ b/server/src/routes/export.ts
+@@ -60,7 +60,7 @@ export function registerExportRoutes(router: Router, repos: Repositories): void
+         ticket.labels.join(' '),
+         ticket.createdAt,
+         ticket.slaDueAt,
+-        SLA_STATE_LABELS[slaState(ticket, now)],
++        SLA_STATE_LABELS[slaState(ticket, now, [])],
+         minutes,
+         formatHours(billable),
+       ]);
+diff --git a/server/src/seed.ts b/server/src/seed.ts
+index 2255d10..75e0132 100644
+--- a/server/src/seed.ts
++++ b/server/src/seed.ts
+@@ -91,7 +91,7 @@ export function seedDemoData(repos: Repositories & { db: MemoryDb }, clock: Cloc
+   for (const demo of DEMO_TICKETS) {
+     const created = now - demo.ageHours * HOUR;
+     const createdAt = at(created);
+-    const slaDueAt = computeSlaDueAt(createdAt, demo.priority);
++    const slaDueAt = computeSlaDueAt(createdAt, demo.priority, repos.closedDays.list());
+     const resolvedAt = isDone(demo.status) ? at(Math.min(created + 3 * HOUR, now)) : null;
+     const ticket = repos.tickets.insert({
+       title: demo.title,
+diff --git a/server/src/services/closedDayService.ts b/server/src/services/closedDayService.ts
+new file mode 100644
+index 0000000..c511208
+--- /dev/null
++++ b/server/src/services/closedDayService.ts
+@@ -0,0 +1,48 @@
++import { moveSlaDueAt } from '../../../shared/sla.ts';
++import { isDone } from '../../../shared/status.ts';
++import type { ClosedDay } from '../../../shared/types.ts';
++import { MESSAGES, validateClosedDay } from '../../../shared/validation.ts';
++import { NotFoundError, ValidationError } from '../errors.ts';
++import type { EventBus } from '../events.ts';
++import type { Repositories } from '../repositories/types.ts';
++
++export interface ClosedDayService {
++  list(): ClosedDay[];
++  add(raw: unknown): ClosedDay;
++  remove(date: string): void;
++}
++
++export function createClosedDayService(repos: Repositories, bus: EventBus): ClosedDayService {
++  /** Changes the list and moves the targets with it, except those of done tickets: they have been reported. */
++  function change(apply: () => void): void {
++    const before = repos.closedDays.list();
++    apply();
++    const after = repos.closedDays.list();
++    for (const { id, status } of repos.tickets.search({}, 'newest')) {
++      if (isDone(status)) continue;
++      const ticket = repos.tickets.findById(id)!;
++      repos.tickets.update({ ...ticket, slaDueAt: moveSlaDueAt(ticket, before, after) });
++    }
++    bus.publish({ type: 'closed-days.changed' });
++  }
++
++  return {
++    list() {
++      return repos.closedDays.list();
++    },
++
++    add(raw) {
++      const result = validateClosedDay(raw);
++      if (!result.ok) throw new ValidationError(result.errors);
++      const day = result.value;
++      if (repos.closedDays.list().some(({ date }) => date === day.date)) throw new ValidationError({ date: MESSAGES.closedDayTaken });
++      change(() => repos.closedDays.insert(day));
++      return day;
++    },
++
++    remove(date) {
++      if (!repos.closedDays.list().some((day) => day.date === date)) throw new NotFoundError(`${date} is not a closed day.`);
++      change(() => repos.closedDays.remove(date));
++    },
++  };
++}
+diff --git a/server/src/services/index.ts b/server/src/services/index.ts
+index d513762..47364f5 100644
+--- a/server/src/services/index.ts
++++ b/server/src/services/index.ts
+@@ -1,6 +1,7 @@
+ import type { Clock } from '../clock.ts';
+ import type { EventBus } from '../events.ts';
+ import type { Repositories } from '../repositories/types.ts';
++import { createClosedDayService, type ClosedDayService } from './closedDayService.ts';
+ import { createCommentService, type CommentService } from './commentService.ts';
+ import { createSummaryService, type SummaryService } from './summaryService.ts';
+ import { createTicketService, type TicketService } from './ticketService.ts';
+@@ -13,6 +14,7 @@ export interface Services {
+   time: TimeService;
+   users: UserService;
+   summary: SummaryService;
++  closedDays: ClosedDayService;
+ }
+ 
+ export function createServices(repos: Repositories, clock: Clock, bus: EventBus): Services {
+@@ -22,5 +24,6 @@ export function createServices(repos: Repositories, clock: Clock, bus: EventBus)
+     time: createTimeService(repos, clock, bus),
+     users: createUserService(repos),
+     summary: createSummaryService(repos, clock, bus),
++    closedDays: createClosedDayService(repos, bus),
+   };
+ }
+diff --git a/server/src/services/summaryService.ts b/server/src/services/summaryService.ts
+index 0fb91bb..97073be 100644
+--- a/server/src/services/summaryService.ts
++++ b/server/src/services/summaryService.ts
+@@ -15,20 +15,21 @@ export interface SummaryService {
+ export function createSummaryService(repos: Repositories, clock: Clock, bus: EventBus): SummaryService {
+   let cached: { summary: Summary; computedAt: number } | null = null;
+ 
+-  // Any change to a ticket can move a count, so drop the cached numbers.
++  // Any change to a ticket or a target can move a count, so drop the cached numbers.
+   bus.subscribe((event) => {
+-    if (event.type === 'ticket.created' || event.type === 'ticket.updated') cached = null;
++    if (event.type === 'ticket.created' || event.type === 'ticket.updated' || event.type === 'closed-days.changed') cached = null;
+   });
+ 
+   function compute(): Summary {
+     const now = clock.now();
++    const closedDays = repos.closedDays.list();
+     const summary: Summary = { open: 0, inProgress: 0, unassigned: 0, dueSoon: 0, breached: 0 };
+     for (const ticket of repos.tickets.search({}, 'newest')) {
+       if (isDone(ticket.status)) continue;
+       if (ticket.status === 'open') summary.open += 1;
+       if (ticket.status === 'in_progress') summary.inProgress += 1;
+       if (ticket.assigneeId === null) summary.unassigned += 1;
+-      const state = slaState(ticket, now);
++      const state = slaState(ticket, now, closedDays);
+       if (state === 'due_soon') summary.dueSoon += 1;
+       if (state === 'breached') summary.breached += 1;
+     }
+diff --git a/server/src/services/ticketService.ts b/server/src/services/ticketService.ts
+index 7e455a1..da31338 100644
+--- a/server/src/services/ticketService.ts
++++ b/server/src/services/ticketService.ts
+@@ -63,7 +63,7 @@ export function createTicketService(repos: Repositories, clock: Clock, bus: Even
+         status: 'open',
+         createdAt: now,
+         updatedAt: now,
+-        slaDueAt: computeSlaDueAt(now, input.priority),
++        slaDueAt: computeSlaDueAt(now, input.priority, repos.closedDays.list()),
+         resolvedAt: null,
+       });
+       bus.publish({ type: 'ticket.created', ticket, actorId: actor(actorId) });
+diff --git a/server/test/closedDays.api.test.ts b/server/test/closedDays.api.test.ts
+new file mode 100644
+index 0000000..82bb9bf
+--- /dev/null
++++ b/server/test/closedDays.api.test.ts
+@@ -0,0 +1,65 @@
++import assert from 'node:assert/strict';
++import { afterEach, beforeEach, describe, it } from 'node:test';
++import { startApi, validTicket, type TestApi } from './helpers.ts';
++
++describe('closed days', () => {
++  let api: TestApi;
++
++  beforeEach(async () => {
++    api = await startApi();
++  });
++
++  afterEach(async () => {
++    await api.close();
++  });
++
++  const urgent = async () => (await api.request('POST', '/api/tickets', { ...validTicket, priority: 'urgent' })).body.id as number;
++  const dueAt = async (id: number) => (await api.request('GET', `/api/tickets/${id}`)).body.slaDueAt;
++  const close = (date: string, name = 'Closed') => api.request('POST', '/api/closed-days', { date, name });
++
++  it('lists the days, earliest first', async () => {
++    assert.deepEqual((await api.request('GET', '/api/closed-days')).body, []);
++    assert.equal((await close('2026-05-01', ' May Day ')).status, 201);
++    await close('2026-04-06', 'Easter Monday');
++    assert.deepEqual((await api.request('GET', '/api/closed-days')).body, [
++      { date: '2026-04-06', name: 'Easter Monday' },
++      { date: '2026-05-01', name: 'May Day' },
++    ]);
++  });
++
++  it('refuses a day it cannot read, one without a name and one it has', async () => {
++    const bad = await close('2026-02-30', ' ');
++    assert.equal(bad.status, 400);
++    assert.deepEqual(Object.keys(bad.body.error.fields).sort(), ['date', 'name']);
++    await close('2026-05-01');
++    assert.equal((await close('2026-05-01')).body.error.fields.date, 'This day is already in the list.');
++    assert.equal((await api.request('DELETE', '/api/closed-days/2026-05-02')).status, 404);
++  });
++
++  it('moves the targets of the tickets that are not done, and back', async () => {
++    api.clock.set('2026-03-10T15:00:00.000Z');
++    const [open, done] = [await urgent(), await urgent()];
++    await api.request('PATCH', `/api/tickets/${done}`, { status: 'closed' });
++    await close('2026-03-11');
++    assert.equal(await dueAt(open), '2026-03-12T10:00:00.000Z');
++    assert.equal(await dueAt(done), '2026-03-11T10:00:00.000Z');
++    await api.request('DELETE', '/api/closed-days/2026-03-11');
++    assert.equal(await dueAt(open), '2026-03-11T10:00:00.000Z');
++  });
++
++  it('keeps the target a ticket was given when its priority has changed since', async () => {
++    const id = await urgent();
++    await api.request('PATCH', `/api/tickets/${id}`, { priority: 'low' });
++    await close('2026-03-10');
++    assert.equal(await dueAt(id), '2026-03-11T11:00:00.000Z');
++  });
++
++  it('is in the dashboard at once', async () => {
++    api.clock.set('2026-03-10T15:00:00.000Z');
++    await urgent();
++    api.clock.set('2026-03-11T09:30:00.000Z');
++    assert.equal((await api.request('GET', '/api/summary')).body.dueSoon, 1);
++    await close('2026-03-11');
++    assert.equal((await api.request('GET', '/api/summary')).body.dueSoon, 0);
++  });
++});
+diff --git a/server/test/tickets.api.test.ts b/server/test/tickets.api.test.ts
+index 98f91a3..dbe1e5f 100644
+--- a/server/test/tickets.api.test.ts
++++ b/server/test/tickets.api.test.ts
+@@ -20,7 +20,8 @@ describe('tickets API', () => {
+     assert.equal(res.body.status, 'open');
+     assert.deepEqual(res.body.labels, []);
+     assert.equal(res.body.createdAt, '2026-03-10T12:00:00.000Z');
+-    assert.equal(res.body.slaDueAt, '2026-03-10T20:00:00.000Z');
++    // 13:00 in Berlin: four hours of today and four of tomorrow.
++    assert.equal(res.body.slaDueAt, '2026-03-11T11:00:00.000Z');
+     assert.equal(res.body.resolvedAt, null);
+   });
+ 
+diff --git a/shared/openingHours.ts b/shared/openingHours.ts
+new file mode 100644
+index 0000000..597041f
+--- /dev/null
++++ b/shared/openingHours.ts
+@@ -0,0 +1,65 @@
++// When the desk is open. The SLA runs only then: see "SLA rules" in CONTRIBUTING.md.
++import type { ClosedDay } from './types.ts';
++
++/** Monday to Friday, by the clock on the wall at the office. */
++export const OPENING_HOURS = { from: 8, to: 17, timeZone: 'Europe/Berlin' } as const;
++
++const MINUTE = 60_000;
++const DAY = 24 * 60 * MINUTE;
++
++const WALL_CLOCK = new Intl.DateTimeFormat('en-US', {
++  timeZone: OPENING_HOURS.timeZone,
++  hourCycle: 'h23',
++  year: 'numeric',
++  month: 'numeric',
++  day: 'numeric',
++  hour: 'numeric',
++  minute: 'numeric',
++});
++
++/** What the clock on the wall shows at a moment, as if it were a UTC time. */
++function wallClock(at: number): number {
++  const parts = Object.fromEntries(WALL_CLOCK.formatToParts(at).map((part) => [part.type, Number(part.value)]));
++  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
++}
++
++/** The moment the clock on the wall shows `hour` o'clock on a day (its midnight, as if in UTC). */
++function atHour(day: number, hour: number): number {
++  const shown = day + hour * 60 * MINUTE;
++  // The clocks change on Sunday nights, so an hour or two off is still the same side of the change.
++  return shown - (wallClock(shown) - shown);
++}
++
++const startOfDay = (at: number) => Math.floor(wallClock(at) / DAY) * DAY;
++
++/** From when to when the desk is open on a day, or null when it stays closed. */
++function openOn(day: number, closedDays: readonly ClosedDay[]): { from: number; to: number } | null {
++  const date = new Date(day);
++  if (date.getUTCDay() === 0 || date.getUTCDay() === 6) return null;
++  if (closedDays.some((closed) => closed.date === date.toISOString().slice(0, 10))) return null;
++  return { from: atHour(day, OPENING_HOURS.from), to: atHour(day, OPENING_HOURS.to) };
++}
++
++/** The moment `ms` of open time after `start`. Time that runs out as the desk closes ends then, not the next morning. */
++export function addOpenTime(start: Date, ms: number, closedDays: readonly ClosedDay[]): Date {
++  let left = ms;
++  for (let day = startOfDay(start.getTime()); ; day += DAY) {
++    const open = openOn(day, closedDays);
++    if (!open) continue;
++    const from = Math.max(open.from, start.getTime());
++    const available = open.to - from;
++    if (available <= 0) continue;
++    if (left <= available) return new Date(from + left);
++    left -= available;
++  }
++}
++
++/** How long the desk is open between two moments, in milliseconds. */
++export function openTimeBetween(start: Date, end: Date, closedDays: readonly ClosedDay[]): number {
++  let total = 0;
++  for (let day = startOfDay(start.getTime()); day <= startOfDay(end.getTime()); day += DAY) {
++    const open = openOn(day, closedDays);
++    if (open) total += Math.max(0, Math.min(open.to, end.getTime()) - Math.max(open.from, start.getTime()));
++  }
++  return total;
++}
+diff --git a/shared/sla.test.ts b/shared/sla.test.ts
+index c10a550..0047cca 100644
+--- a/shared/sla.test.ts
++++ b/shared/sla.test.ts
+@@ -1,10 +1,38 @@
+ import { describe, expect, it } from 'vitest';
+-import { computeSlaDueAt, slaState } from './sla.ts';
++import { computeSlaDueAt, moveSlaDueAt, slaRemainingMs, slaState } from './sla.ts';
++
++const HOUR = 3_600_000;
++const MAY_DAY = [{ date: '2026-05-01', name: 'May Day' }];
+ 
+ describe('computeSlaDueAt', () => {
+-  it('adds the priority target to the creation time', () => {
+-    expect(computeSlaDueAt('2026-03-10T12:00:00.000Z', 'urgent')).toBe('2026-03-10T16:00:00.000Z');
+-    expect(computeSlaDueAt('2026-03-10T12:00:00.000Z', 'low')).toBe('2026-03-13T12:00:00.000Z');
++  it('counts the priority target while the desk is open', () => {
++    // Tuesday, 13:00 in Berlin: the four hours end as the desk closes.
++    expect(computeSlaDueAt('2026-03-10T12:00:00.000Z', 'urgent', [])).toBe('2026-03-10T16:00:00.000Z');
++    expect(computeSlaDueAt('2026-03-10T12:00:00.000Z', 'high', [])).toBe('2026-03-11T11:00:00.000Z');
++    expect(computeSlaDueAt('2026-03-10T12:00:00.000Z', 'low', [])).toBe('2026-03-20T12:00:00.000Z');
++  });
++
++  it('starts when the desk opens next', () => {
++    expect(computeSlaDueAt('2026-03-10T20:00:00.000Z', 'urgent', [])).toBe('2026-03-11T11:00:00.000Z');
++    expect(computeSlaDueAt('2026-03-14T09:00:00.000Z', 'urgent', [])).toBe('2026-03-16T11:00:00.000Z');
++  });
++
++  it('follows the clock on the wall when it changes', () => {
++    expect(computeSlaDueAt('2026-03-27T15:00:00.000Z', 'urgent', [])).toBe('2026-03-30T09:00:00.000Z');
++    expect(computeSlaDueAt('2026-10-23T14:00:00.000Z', 'urgent', [])).toBe('2026-10-26T10:00:00.000Z');
++  });
++
++  it('leaves closed days out', () => {
++    expect(computeSlaDueAt('2026-04-30T14:00:00.000Z', 'urgent', MAY_DAY)).toBe('2026-05-04T09:00:00.000Z');
++  });
++});
++
++describe('moveSlaDueAt', () => {
++  it('keeps the time the ticket was given, there and back', () => {
++    const ticket = { createdAt: '2026-04-30T14:00:00.000Z', slaDueAt: '2026-05-01T09:00:00.000Z' };
++    const moved = moveSlaDueAt(ticket, [], MAY_DAY);
++    expect(moved).toBe('2026-05-04T09:00:00.000Z');
++    expect(moveSlaDueAt({ ...ticket, slaDueAt: moved }, MAY_DAY, [])).toBe(ticket.slaDueAt);
+   });
+ });
+ 
+@@ -12,20 +40,33 @@ describe('slaState', () => {
+   const due = '2026-03-10T16:00:00.000Z';
+ 
+   it('is on track well before the target', () => {
+-    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T13:00:00Z'))).toBe('on_track');
++    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T13:00:00Z'), [])).toBe('on_track');
+   });
+ 
+-  it('is due soon in the last hour', () => {
+-    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T15:30:00Z'))).toBe('due_soon');
++  it('is due soon in the last hour the desk is open', () => {
++    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T15:30:00Z'), [])).toBe('due_soon');
++    // Half an hour of Friday and half an hour of Monday are left.
++    const monday = { slaDueAt: '2026-03-16T07:30:00.000Z', resolvedAt: null };
++    expect(slaState(monday, new Date('2026-03-13T15:29:00Z'), [])).toBe('on_track');
++    expect(slaState(monday, new Date('2026-03-13T15:30:00Z'), [])).toBe('due_soon');
+   });
+ 
+-  it('is breached after the target', () => {
+-    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T16:00:01Z'))).toBe('breached');
++  it('is breached after the target, also while the desk is closed', () => {
++    expect(slaState({ slaDueAt: due, resolvedAt: null }, new Date('2026-03-10T16:00:01Z'), [])).toBe('breached');
+   });
+ 
+   it('is decided by the resolution time once resolved', () => {
+     const late = new Date('2026-03-12T00:00:00Z');
+-    expect(slaState({ slaDueAt: due, resolvedAt: '2026-03-10T15:59:00.000Z' }, late)).toBe('met');
+-    expect(slaState({ slaDueAt: due, resolvedAt: '2026-03-10T16:01:00.000Z' }, late)).toBe('breached');
++    expect(slaState({ slaDueAt: due, resolvedAt: '2026-03-10T15:59:00.000Z' }, late, [])).toBe('met');
++    expect(slaState({ slaDueAt: due, resolvedAt: '2026-03-10T16:01:00.000Z' }, late, [])).toBe('breached');
++  });
++});
++
++describe('slaRemainingMs', () => {
++  it('stands still while the desk is closed', () => {
++    const ticket = { slaDueAt: '2026-05-04T09:00:00.000Z' };
++    expect(slaRemainingMs(ticket, new Date('2026-04-30T14:00:00Z'), MAY_DAY)).toBe(4 * HOUR);
++    expect(slaRemainingMs(ticket, new Date('2026-05-01T10:00:00Z'), MAY_DAY)).toBe(3 * HOUR);
++    expect(slaRemainingMs(ticket, new Date('2026-05-03T10:00:00Z'), MAY_DAY)).toBe(3 * HOUR);
+   });
+ });
+diff --git a/shared/sla.ts b/shared/sla.ts
+index cd9cc2e..c7db23e 100644
+--- a/shared/sla.ts
++++ b/shared/sla.ts
+@@ -1,9 +1,10 @@
++import { addOpenTime, openTimeBetween } from './openingHours.ts';
+ import { SLA_TARGET_HOURS } from './priority.ts';
+-import type { Priority, Ticket } from './types.ts';
++import type { ClosedDay, Priority, Ticket } from './types.ts';
+ 
+ const HOUR = 60 * 60 * 1000;
+ 
+-/** A ticket is "due soon" in the last hour before its target. */
++/** A ticket is "due soon" in the last open hour before its target. */
+ export const DUE_SOON_MS = HOUR;
+ 
+ export type SlaState = 'on_track' | 'due_soon' | 'breached' | 'met';
+@@ -15,25 +16,39 @@ export const SLA_STATE_LABELS: Record<SlaState, string> = {
+   met: 'Met',
+ };
+ 
+-export function computeSlaDueAt(createdAt: string, priority: Priority): string {
+-  return new Date(Date.parse(createdAt) + SLA_TARGET_HOURS[priority] * HOUR).toISOString();
++/** The target hours count only while the desk is open. */
++export function computeSlaDueAt(createdAt: string, priority: Priority, closedDays: readonly ClosedDay[]): string {
++  return addOpenTime(new Date(createdAt), SLA_TARGET_HOURS[priority] * HOUR, closedDays).toISOString();
++}
++
++/**
++ * The target when the closed days change: the same open time from the creation on. That time is read off the old
++ * target and not off the priority, which may have changed since without moving the target.
++ */
++export function moveSlaDueAt(
++  ticket: Pick<Ticket, 'createdAt' | 'slaDueAt'>,
++  before: readonly ClosedDay[],
++  after: readonly ClosedDay[],
++): string {
++  const created = new Date(ticket.createdAt);
++  return addOpenTime(created, openTimeBetween(created, new Date(ticket.slaDueAt), before), after).toISOString();
+ }
+ 
+ export function slaState(
+   ticket: Pick<Ticket, 'slaDueAt' | 'resolvedAt'>,
+   now: Date,
++  closedDays: readonly ClosedDay[],
+ ): SlaState {
+   const due = Date.parse(ticket.slaDueAt);
+   if (ticket.resolvedAt !== null) {
+     return Date.parse(ticket.resolvedAt) <= due ? 'met' : 'breached';
+   }
+-  const left = due - now.getTime();
+-  if (left < 0) return 'breached';
+-  if (left <= DUE_SOON_MS) return 'due_soon';
++  if (now.getTime() > due) return 'breached';
++  if (slaRemainingMs(ticket, now, closedDays) <= DUE_SOON_MS) return 'due_soon';
+   return 'on_track';
+ }
+ 
+-/** Milliseconds until the target; negative once it has passed. */
+-export function slaRemainingMs(ticket: Pick<Ticket, 'slaDueAt'>, now: Date): number {
+-  return Date.parse(ticket.slaDueAt) - now.getTime();
++/** Milliseconds the desk is open until the target; 0 once it has passed. */
++export function slaRemainingMs(ticket: Pick<Ticket, 'slaDueAt'>, now: Date, closedDays: readonly ClosedDay[]): number {
++  return openTimeBetween(now, new Date(ticket.slaDueAt), closedDays);
+ }
+diff --git a/shared/types.ts b/shared/types.ts
+index 2972538..c781c03 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -30,7 +30,7 @@ export interface Ticket {
+   labels: string[];
+   createdAt: string;
+   updatedAt: string;
+-  /** Resolution target, see shared/sla.ts. Set once at creation. */
++  /** Resolution target, see shared/sla.ts. Set at creation; until the ticket is done it moves only with the closed days. */
+   slaDueAt: string;
+   /** When the ticket was last resolved or closed; null while it is open. */
+   resolvedAt: string | null;
+@@ -108,6 +108,13 @@ export interface TicketTime {
+   totalMinutes: number;
+ }
+ 
++/** A day on which the desk stays closed and the SLA stands still. */
++export interface ClosedDay {
++  /** YYYY-MM-DD; a day is in the list once. */
++  date: string;
++  name: string;
++}
++
+ /** The dashboard's counts over tickets that are not resolved or closed. */
+ export interface Summary {
+   open: number;
+diff --git a/shared/validation.ts b/shared/validation.ts
+index 524688b..e2e0ed3 100644
+--- a/shared/validation.ts
++++ b/shared/validation.ts
+@@ -1,7 +1,7 @@
+ // Validation rules shared by the API and the forms. Messages are shown to people as they are.
+ import { PRIORITIES, STATUSES } from './types.ts';
+ import { parseDuration } from './duration.ts';
+-import type { CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
++import type { ClosedDay, CommentInput, Priority, Status, TicketInput, TicketPatch, TimeEntryInput, UserPatch } from './types.ts';
+ 
+ export type FieldErrors = Record<string, string>;
+ 
+@@ -15,6 +15,7 @@ export const LIMITS = {
+   commentMax: 2000,
+   entryMinutesMax: 12 * 60,
+   noteMax: 200,
++  closedDayNameMax: 60,
+ } as const;
+ 
+ export const MESSAGES = {
+@@ -38,6 +39,9 @@ export const MESSAGES = {
+   date: 'Enter the date as YYYY-MM-DD.',
+   noteLength: `Note must be at most ${LIMITS.noteMax} characters.`,
+   active: 'Active must be true or false.',
++  closedDayName: 'Name is required.',
++  closedDayNameLength: `Name must be at most ${LIMITS.closedDayNameMax} characters.`,
++  closedDayTaken: 'This day is already in the list.',
+ } as const;
+ 
+ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+@@ -189,3 +193,13 @@ export function validateUserPatch(raw: unknown): ValidationResult<UserPatch> {
+   if (raw.active !== undefined && typeof raw.active !== 'boolean') return { ok: false, errors: { active: MESSAGES.active } };
+   return { ok: true, value: raw.active === undefined ? {} : { active: raw.active } };
+ }
++
++export function validateClosedDay(raw: unknown): ValidationResult<ClosedDay> {
++  if (!isRecord(raw)) return { ok: false, errors: { body: MESSAGES.body } };
++  const errors: FieldErrors = {};
++  if (typeof raw.date !== 'string' || !isDay(raw.date)) errors.date = MESSAGES.date;
++  if (typeof raw.name !== 'string' || raw.name.trim() === '') errors.name = MESSAGES.closedDayName;
++  else if (raw.name.trim().length > LIMITS.closedDayNameMax) errors.name = MESSAGES.closedDayNameLength;
++  if (Object.keys(errors).length > 0) return { ok: false, errors };
++  return { ok: true, value: { date: raw.date as string, name: (raw.name as string).trim() } };
++}
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 1d2cdf0..767e18b 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -3,6 +3,7 @@ import type { ApiClient } from './api/client.ts';
+ import { Layout } from './components/Layout.tsx';
+ import { ClockProvider, type Now } from './hooks/useClock.tsx';
+ import { UsersProvider } from './hooks/useUsers.tsx';
++import { ClosedDaysPage } from './pages/ClosedDaysPage.tsx';
+ import { DashboardPage } from './pages/DashboardPage.tsx';
+ import { EditTicketPage } from './pages/EditTicketPage.tsx';
+ import { NewTicketPage } from './pages/NewTicketPage.tsx';
+@@ -33,6 +34,7 @@ function Routes() {
+   if (matchPath('/dashboard', path)) return <DashboardPage />;
+   if (matchPath('/reports', path)) return <ReportsPage />;
+   if (matchPath('/team', path)) return <TeamPage />;
++  if (matchPath('/closed-days', path)) return <ClosedDaysPage />;
+   if (matchPath('/outbox', path)) return <OutboxPage />;
+   const edit = ticketId(matchPath('/tickets/:id/edit', path));
+   if (edit !== null) return <EditTicketPage key={edit} id={edit} />;
+diff --git a/web/src/api/client.ts b/web/src/api/client.ts
+index bf1bd5b..7506b93 100644
+--- a/web/src/api/client.ts
++++ b/web/src/api/client.ts
+@@ -3,6 +3,7 @@ import type { BillingReport, SlaReport, WorkloadReport } from '../../../shared/r
+ import type {
+   ActivityEvent,
+   ApiErrorBody,
++  ClosedDay,
+   Comment,
+   CommentInput,
+   OutboxEmail,
+@@ -57,6 +58,9 @@ export interface ApiClient {
+   listUsers(): Promise<User[]>;
+   updateUser(id: string, patch: UserPatch): Promise<User>;
+   listLabels(): Promise<string[]>;
++  listClosedDays(): Promise<ClosedDay[]>;
++  addClosedDay(day: ClosedDay): Promise<ClosedDay>;
++  removeClosedDay(date: string): Promise<void>;
+   getSummary(): Promise<Summary>;
+   listOutbox(): Promise<OutboxEmail[]>;
+   /** The ticket as its requester sees it on the portal. */
+@@ -128,6 +132,9 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+     listUsers: () => request('GET', '/api/users'),
+     updateUser: (id, patch) => request('PATCH', `/api/users/${encodeURIComponent(id)}`, patch),
+     listLabels: () => request('GET', '/api/labels'),
++    listClosedDays: () => request('GET', '/api/closed-days'),
++    addClosedDay: (day) => request('POST', '/api/closed-days', day),
++    removeClosedDay: (date) => request('DELETE', `/api/closed-days/${encodeURIComponent(date)}`),
+     getSummary: () => request('GET', '/api/summary'),
+     listOutbox: () => request('GET', '/api/outbox'),
+     getPortalTicket: (ticketId, requester) =>
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1cd7f83..85229fc 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -19,6 +19,7 @@ export function Layout({ children }: { children: ReactNode }) {
+           <Link to="/tickets/new">New ticket</Link>
+           <Link to="/reports">Reports</Link>
+           <Link to="/team">Team</Link>
++          <Link to="/closed-days">Closed days</Link>
+           <Link to="/outbox">Outbox</Link>
+         </nav>
+         {me && <span className="me">Signed in as {me.name}</span>}
+diff --git a/web/src/components/SlaIndicator.tsx b/web/src/components/SlaIndicator.tsx
+index 1259105..5401c1d 100644
+--- a/web/src/components/SlaIndicator.tsx
++++ b/web/src/components/SlaIndicator.tsx
+@@ -1,13 +1,15 @@
+ import { slaRemainingMs, slaState } from '../../../shared/sla.ts';
+ import type { Ticket } from '../../../shared/types.ts';
+ import { useNow } from '../hooks/useClock.tsx';
+-import { formatDateTime, formatDuration } from '../lib/format.ts';
++import { useClosedDays } from '../hooks/useClosedDays.tsx';
++import { formatDateTime, formatOpenTime } from '../lib/format.ts';
+ 
+ type SlaTicket = Pick<Ticket, 'slaDueAt' | 'resolvedAt'>;
+ 
+ export function SlaIndicator({ ticket }: { ticket: SlaTicket }) {
+   const now = useNow();
+-  const state = slaState(ticket, now);
++  const closedDays = useClosedDays();
++  const state = slaState(ticket, now, closedDays);
+   const title = `Target: ${formatDateTime(ticket.slaDueAt)}`;
+   let text: string;
+   switch (state) {
+@@ -18,7 +20,7 @@ export function SlaIndicator({ ticket }: { ticket: SlaTicket }) {
+       text = 'Breached';
+       break;
+     default:
+-      text = `Due in ${formatDuration(slaRemainingMs(ticket, now))}`;
++      text = `Due in ${formatOpenTime(slaRemainingMs(ticket, now, closedDays))}`;
+   }
+   return (
+     <span className={`sla sla-${state}`} title={title}>
+diff --git a/web/src/hooks/useClosedDays.tsx b/web/src/hooks/useClosedDays.tsx
+new file mode 100644
+index 0000000..eba9797
+--- /dev/null
++++ b/web/src/hooks/useClosedDays.tsx
+@@ -0,0 +1,11 @@
++import { createContext, useContext } from 'react';
++import type { ClosedDay } from '../../../shared/types.ts';
++
++const ClosedDaysContext = createContext<readonly ClosedDay[]>([]);
++
++/** Pages that show tickets load the closed days with them, so that both are from the same moment. */
++export const ClosedDaysProvider = ClosedDaysContext.Provider;
++
++export function useClosedDays(): readonly ClosedDay[] {
++  return useContext(ClosedDaysContext);
++}
+diff --git a/web/src/lib/format.ts b/web/src/lib/format.ts
+index 9c4139f..3e78966 100644
+--- a/web/src/lib/format.ts
++++ b/web/src/lib/format.ts
+@@ -23,6 +23,15 @@ export function formatDuration(ms: number): string {
+   return `${rest}m`;
+ }
+ 
++/** "26h 10m", "3h", "45m": open time, whose days do not have 24 hours. */
++export function formatOpenTime(ms: number): string {
++  const minutes = Math.max(0, Math.floor(ms / 60_000));
++  const hours = Math.floor(minutes / 60);
++  const rest = minutes % 60;
++  if (hours === 0) return `${rest}m`;
++  return rest > 0 ? `${hours}h ${rest}m` : `${hours}h`;
++}
++
+ export function plural(count: number, one: string, many: string): string {
+   return `${count} ${count === 1 ? one : many}`;
+ }
+diff --git a/web/src/pages/ClosedDaysPage.tsx b/web/src/pages/ClosedDaysPage.tsx
+new file mode 100644
+index 0000000..ecfd7cd
+--- /dev/null
++++ b/web/src/pages/ClosedDaysPage.tsx
+@@ -0,0 +1,102 @@
++import { useState, type FormEvent } from 'react';
++import { validateClosedDay, type FieldErrors } from '../../../shared/validation.ts';
++import { useApi } from '../api/ApiContext.tsx';
++import { ApiError } from '../api/client.ts';
++import { ErrorMessage } from '../components/ErrorMessage.tsx';
++import { FormField } from '../components/FormField.tsx';
++import { Loading } from '../components/Loading.tsx';
++import { useAsync } from '../hooks/useAsync.ts';
++import { formatDay } from '../lib/format.ts';
++
++export function ClosedDaysPage() {
++  const api = useApi();
++  const days = useAsync(() => api.listClosedDays(), 'closed-days');
++  const [date, setDate] = useState('');
++  const [name, setName] = useState('');
++  const [errors, setErrors] = useState<FieldErrors>({});
++  const [failure, setFailure] = useState<unknown>();
++  const [busy, setBusy] = useState(false);
++
++  async function change(send: () => Promise<unknown>) {
++    setErrors({});
++    setFailure(undefined);
++    setBusy(true);
++    try {
++      await send();
++      days.reload();
++    } catch (error) {
++      if (error instanceof ApiError && Object.keys(error.fields).length > 0) setErrors(error.fields);
++      else setFailure(error);
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  async function onSubmit(event: FormEvent) {
++    event.preventDefault();
++    const result = validateClosedDay({ date, name });
++    if (!result.ok) {
++      setErrors(result.errors);
++      return;
++    }
++    await change(async () => {
++      await api.addClosedDay(result.value);
++      setDate('');
++      setName('');
++    });
++  }
++
++  return (
++    <section>
++      <h1>Closed days</h1>
++      <p>The desk is open Monday to Friday, 8:00 to 17:00 Berlin time, but not on these days. The SLA stands still while it is closed.</p>
++      {days.status === 'error' && <ErrorMessage error={days.error} />}
++      {failure !== undefined && <ErrorMessage error={failure} />}
++      {days.data === undefined && days.status === 'loading' && <Loading label="Loading the closed days…" />}
++      {days.data?.length === 0 && <p className="empty">No closed days yet.</p>}
++      {days.data && days.data.length > 0 && (
++        <table className="team" aria-label="Closed days">
++          <thead>
++            <tr>
++              <th scope="col">Day</th>
++              <th scope="col">Name</th>
++              <th scope="col">
++                <span className="visually-hidden">Actions</span>
++              </th>
++            </tr>
++          </thead>
++          <tbody>
++            {days.data.map((day) => (
++              <tr key={day.date}>
++                <td>{formatDay(day.date)}</td>
++                <td>{day.name}</td>
++                <td>
++                  <button
++                    type="button"
++                    disabled={busy}
++                    aria-label={`Remove ${day.name}, ${formatDay(day.date)}`}
++                    onClick={() => change(() => api.removeClosedDay(day.date))}
++                  >
++                    Remove
++                  </button>
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      )}
++
++      <form aria-label="Add a closed day" onSubmit={onSubmit} noValidate>
++        <FormField label="Day" error={errors.date}>
++          {(control) => <input {...control} type="date" value={date} onChange={(event) => setDate(event.target.value)} />}
++        </FormField>
++        <FormField label="Name" hint="For example Easter Monday" error={errors.name}>
++          {(control) => <input {...control} value={name} onChange={(event) => setName(event.target.value)} />}
++        </FormField>
++        <button type="submit" disabled={busy}>
++          Add closed day
++        </button>
++      </form>
++    </section>
++  );
++}
+diff --git a/web/src/pages/DashboardPage.test.tsx b/web/src/pages/DashboardPage.test.tsx
+index e2a5c24..85e0922 100644
+--- a/web/src/pages/DashboardPage.test.tsx
++++ b/web/src/pages/DashboardPage.test.tsx
+@@ -22,7 +22,7 @@ describe('DashboardPage', () => {
+ 
+   it('counts the work that is not done', async () => {
+     renderApp(server, { path: '/dashboard' });
+-    expect(await tiles()).toEqual(['11 Open', '3 In progress', '5 Unassigned', '1 Due soon', '6 Breached']);
++    expect(await tiles()).toEqual(['11 Open', '3 In progress', '5 Unassigned', '1 Due soon', '3 Breached']);
+   });
+ 
+   it('shows new tickets after a refresh', async () => {
+diff --git a/web/src/pages/TicketDetailPage.tsx b/web/src/pages/TicketDetailPage.tsx
+index c322720..3d3105f 100644
+--- a/web/src/pages/TicketDetailPage.tsx
++++ b/web/src/pages/TicketDetailPage.tsx
+@@ -13,6 +13,7 @@ import { SlaIndicator } from '../components/SlaIndicator.tsx';
+ import { StatusBadge } from '../components/StatusBadge.tsx';
+ import { TimeLog } from '../components/TimeLog.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { ClosedDaysProvider } from '../hooks/useClosedDays.tsx';
+ import { useUserName } from '../hooks/useUsers.tsx';
+ import { formatDateTime } from '../lib/format.ts';
+ import { Link } from '../router.tsx';
+@@ -92,12 +93,15 @@ function TicketDetails({ ticket, onChange }: { ticket: Ticket; onChange(ticket:
+ 
+ export function TicketDetailPage({ id }: { id: number }) {
+   const api = useApi();
+-  const loaded = useAsync(() => api.getTicket(id), `ticket-${id}`);
++  const loaded = useAsync(async () => {
++    const [ticket, closedDays] = await Promise.all([api.getTicket(id), api.listClosedDays()]);
++    return { ticket, closedDays };
++  }, `ticket-${id}`);
+   const comments = useAsync(() => api.listComments(id), `comments-${id}`);
+   const time = useAsync(() => api.getTime(id), `time-${id}`);
+   const activity = useAsync(() => api.listActivity(id), `activity-${id}`);
+   const [updated, setUpdated] = useState<Ticket>();
+-  const ticket = updated?.id === id ? updated : loaded.data;
++  const ticket = updated?.id === id ? updated : loaded.data?.ticket;
+ 
+   function changed(next: Ticket) {
+     setUpdated(next);
+@@ -109,7 +113,11 @@ export function TicketDetailPage({ id }: { id: number }) {
+       <Link to="/tickets">Back to tickets</Link>
+       {loaded.status === 'error' && <ErrorMessage error={loaded.error} />}
+       {!ticket && loaded.status === 'loading' && <Loading label="Loading ticket…" />}
+-      {ticket && <TicketDetails ticket={ticket} onChange={changed} />}
++      {ticket && (
++        <ClosedDaysProvider value={loaded.data?.closedDays ?? []}>
++          <TicketDetails ticket={ticket} onChange={changed} />
++        </ClosedDaysProvider>
++      )}
+ 
+       {ticket && (
+         <section aria-labelledby="comments-heading">
+diff --git a/web/src/pages/TicketListPage.tsx b/web/src/pages/TicketListPage.tsx
+index fd178fb..9c61f2e 100644
+--- a/web/src/pages/TicketListPage.tsx
++++ b/web/src/pages/TicketListPage.tsx
+@@ -7,12 +7,16 @@ import { Pagination } from '../components/Pagination.tsx';
+ import { TicketFilters } from '../components/TicketFilters.tsx';
+ import { TicketTable } from '../components/TicketTable.tsx';
+ import { useAsync } from '../hooks/useAsync.ts';
++import { ClosedDaysProvider } from '../hooks/useClosedDays.tsx';
+ import { Link } from '../router.tsx';
+ 
+ export function TicketListPage() {
+   const api = useApi();
+   const [query, setQuery] = useState<TicketQuery>({ sort: 'newest', page: 1 });
+-  const tickets = useAsync(() => api.listTickets(query), JSON.stringify(query));
++  const tickets = useAsync(async () => {
++    const [page, closedDays] = await Promise.all([api.listTickets(query), api.listClosedDays()]);
++    return { ...page, closedDays };
++  }, JSON.stringify(query));
+ 
+   return (
+     <section className="ticket-list">
+@@ -34,7 +38,11 @@ export function TicketListPage() {
+       {tickets.data === undefined && tickets.status === 'loading' && <Loading label="Loading tickets…" />}
+ 
+       {tickets.data && tickets.data.items.length === 0 && <p className="empty">No tickets match these filters.</p>}
+-      {tickets.data && tickets.data.items.length > 0 && <TicketTable tickets={tickets.data.items} />}
++      {tickets.data && tickets.data.items.length > 0 && (
++        <ClosedDaysProvider value={tickets.data.closedDays}>
++          <TicketTable tickets={tickets.data.items} />
++        </ClosedDaysProvider>
++      )}
+       {tickets.data && (
+         <Pagination
+           page={tickets.data.page}

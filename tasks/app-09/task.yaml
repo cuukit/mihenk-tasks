@@ -1,0 +1,10 @@
+id: app-09
+title: The SLA runs only while the desk is open
+fixture: desk-app
+set: dev
+tags: { complexity: high, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 120 }
+# These pin targets, counts and the calls of the rule from before it knew the opening hours.
+unprotected: [shared/sla.test.ts, server/test/tickets.api.test.ts, web/src/components/SlaIndicator.test.tsx, web/src/pages/DashboardPage.test.tsx]
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
