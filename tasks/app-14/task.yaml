@@ -1,0 +1,8 @@
+id: app-14
+title: The cart is still right after a while
+fixture: shop-web-app
+set: dev
+tags: { complexity: high, area: frontend, kind: feature }
+expect: solved
+budget: { minutes: 120 }
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

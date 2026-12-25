@@ -1,0 +1,616 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/dev/api.ts b/dev/api.ts
+index 66f173d..5379d02 100644
+--- a/dev/api.ts
++++ b/dev/api.ts
+@@ -63,6 +63,8 @@ async function route(client: MemoryClient, req: IncomingMessage): Promise<unknow
+       const { status } = await json<{ status: Parameters<MemoryClient['updateOrderStatus']>[1] }>(req);
+       return client.updateOrderStatus(id, status);
+     }
++    case 'POST orders :id returns':
++      return client.recordReturn(id, await json(req));
+     default:
+       return undefined;
+   }
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 8493026..eec623b 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -9,6 +9,7 @@ import type {
+   ProductPatch,
+   StockCount,
+   Promotion,
++  RecordReturnInput,
+   Review,
+ } from './types';
+ 
+@@ -37,6 +38,8 @@ export interface ApiClient {
+   listOrders(): Promise<Order[]>;
+   /** Admin only: moves an order along (placed → shipped → delivered) or cancels it. */
+   updateOrderStatus(id: string, status: OrderStatus): Promise<Order>;
++  /** Admin only: takes items of a delivered order back into stock and refunds them. */
++  recordReturn(orderId: string, input: RecordReturnInput): Promise<Order>;
+   /** Newest first. */
+   listReviews(productId: string): Promise<Review[]>;
+   createReview(input: CreateReviewInput): Promise<Review>;
+diff --git a/src/api/httpClient.ts b/src/api/httpClient.ts
+index eb9a1ff..6f1462b 100644
+--- a/src/api/httpClient.ts
++++ b/src/api/httpClient.ts
+@@ -45,6 +45,8 @@ export function createHttpClient(baseUrl: string): ApiClient {
+         method: 'PATCH',
+         body: JSON.stringify({ status }),
+       }),
++    recordReturn: (orderId, input) =>
++      request(baseUrl, `/orders/${encodeURIComponent(orderId)}/returns`, { method: 'POST', body: JSON.stringify(input) }),
+     listReviews: (productId) => get(`/products/${encodeURIComponent(productId)}/reviews`),
+     createReview: (input) =>
+       request(baseUrl, `/products/${encodeURIComponent(input.productId)}/reviews`, {
+diff --git a/src/api/memoryClient.ts b/src/api/memoryClient.ts
+index e1ddb54..a9b63ca 100644
+--- a/src/api/memoryClient.ts
++++ b/src/api/memoryClient.ts
+@@ -16,6 +16,7 @@ import {
+   type Review,
+ } from './types';
+ import { FREE_SHIPPING_THRESHOLD, SHIPPING_FLAT_RATE } from '../features/cart/totals';
++import { itemsKept, refundFor, returnedPerLine } from '../features/orders/returns';
+ 
+ export interface MemorySeed {
+   categories?: Category[];
+@@ -40,6 +41,8 @@ const NEXT_STATUS: Record<OrderStatus, OrderStatus[]> = {
+   shipped: ['delivered'],
+   delivered: [],
+   cancelled: [],
++  partly_returned: [],
++  returned: [],
+ };
+ 
+ /**
+@@ -160,6 +163,29 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+       order.status = status;
+       return clone(order);
+     },
++    async recordReturn(orderId, { lines, returnsSeen }) {
++      const order = findOrder(orderId);
++      if (order.status !== 'delivered' && order.status !== 'partly_returned') {
++        throw new ApiError(`Items of an order that is ${order.status.replace('_', ' ')} cannot be taken back`, 409);
++      }
++      const returns = (order.returns ??= []);
++      // The same parcel recorded by two people must count once.
++      if (returnsSeen !== returns.length) throw new ApiError('This order has changed', 409);
++      if (lines.length === 0) throw new ApiError('Nothing to take back', 422);
++      const returned = returnedPerLine(order);
++      for (const { productId, quantity } of lines) {
++        const index = order.lines.findIndex((l) => l.productId === productId);
++        const left = index === -1 ? 0 : order.lines[index].quantity - returned[index];
++        if (!Number.isInteger(quantity) || quantity < 1 || quantity > left) {
++          throw new ApiError(`Only ${left} of ${order.lines[index]?.name ?? productId} can still come back`, 422);
++        }
++      }
++      const refund = refundFor(order, lines);
++      for (const line of lines) find(line.productId).stock += line.quantity;
++      returns.push({ lines: clone(lines), refund, recordedAt: now().toISOString() });
++      order.status = itemsKept(order) === 0 ? 'returned' : 'partly_returned';
++      return clone(order);
++    },
+     async listReviews(productId) {
+       find(productId);
+       return clone(
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 91a2609..e1a7905 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -65,7 +65,23 @@ export interface CreateOrderInput {
+   promoCode?: string;
+ }
+ 
+-export type OrderStatus = 'placed' | 'shipped' | 'delivered' | 'cancelled';
++/** A delivered order becomes `partly_returned`, and `returned` once nothing of it is left with the customer. */
++export type OrderStatus = 'placed' | 'shipped' | 'delivered' | 'cancelled' | 'partly_returned' | 'returned';
++
++/** Items of an order that came back together. */
++export interface OrderReturn {
++  lines: OrderLine[];
++  /** What the customer got back for them, in cents. */
++  refund: number;
++  /** ISO 8601 timestamp, UTC. */
++  recordedAt: string;
++}
++
++export interface RecordReturnInput {
++  lines: OrderLine[];
++  /** How many returns the order had when this one was filled in. The API answers 409 when there are more by now. */
++  returnsSeen: number;
++}
+ 
+ export interface Order {
+   id: string;
+@@ -80,6 +96,8 @@ export interface Order {
+   total: number;
+   /** ISO 8601 timestamp, UTC. */
+   placedAt: string;
++  /** What has come back so far, oldest first; the amounts above stay what was sold. */
++  returns?: OrderReturn[];
+ }
+ 
+ export interface Review {
+diff --git a/src/features/admin/AdminOrdersPage.test.tsx b/src/features/admin/AdminOrdersPage.test.tsx
+index f9c2544..cbdf856 100644
+--- a/src/features/admin/AdminOrdersPage.test.tsx
++++ b/src/features/admin/AdminOrdersPage.test.tsx
+@@ -70,6 +70,6 @@ describe('AdminOrdersPage', () => {
+     const dialog = screen.getByRole('dialog', { name: 'Export orders' });
+     const lines = (within(dialog).getByLabelText('CSV') as HTMLTextAreaElement).value.split('\n');
+     expect(lines).toHaveLength(2);
+-    expect(lines[1]).toBe('100401,2026-03-01,Ada Lovelace,ada@example.com,US,1,14.00,0.00,4.99,18.99,placed,2026-03-31');
++    expect(lines[1]).toBe('100401,2026-03-01,Ada Lovelace,ada@example.com,US,1,14.00,0.00,4.99,18.99,placed,2026-03-31,0,0.00');
+   });
+ });
+diff --git a/src/features/admin/AdminOrdersPage.tsx b/src/features/admin/AdminOrdersPage.tsx
+index 114f47f..048b832 100644
+--- a/src/features/admin/AdminOrdersPage.tsx
++++ b/src/features/admin/AdminOrdersPage.tsx
+@@ -1,4 +1,4 @@
+-import { useId, useMemo, useState } from 'react';
++import { useCallback, useId, useMemo, useState } from 'react';
+ import { useApi } from '../../api/client';
+ import type { Order, OrderStatus } from '../../api/types';
+ import { Button } from '../../components/Button';
+@@ -12,22 +12,20 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { formatDateTime } from '../../utils/dates';
+ import { downloadText } from '../../utils/download';
+ import { formatMoney } from '../../utils/money';
++import { ORDER_STATUS_LABELS } from '../orders/orderStatus';
++import { itemsKept, refundedSoFar } from '../orders/returns';
+ import { AdminNav } from './AdminNav';
+ import { ordersToCsv } from './ordersCsv';
++import { TakeBackItems } from './TakeBackItems';
+ import './admin.css';
+ 
+ type StatusFilter = OrderStatus | 'all';
+ 
+ const STATUS_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
+   { value: 'all', label: 'All statuses' },
+-  { value: 'placed', label: 'Placed' },
+-  { value: 'shipped', label: 'Shipped' },
+-  { value: 'delivered', label: 'Delivered' },
+-  { value: 'cancelled', label: 'Cancelled' },
++  ...(Object.entries(ORDER_STATUS_LABELS) as Array<[OrderStatus, string]>).map(([value, label]) => ({ value, label })),
+ ];
+ 
+-const statusLabel = (status: OrderStatus) => STATUS_OPTIONS.find((o) => o.value === status)?.label ?? status;
+-
+ /** The one step an admin can take from each status, if any. */
+ const NEXT_STEP: Partial<Record<OrderStatus, { status: OrderStatus; verb: string }>> = {
+   placed: { status: 'shipped', verb: 'shipped' },
+@@ -41,6 +39,7 @@ export function AdminOrdersPage() {
+   const [state, setOrders] = useAsync(() => api.listOrders(), [api]);
+   const [filter, setFilter] = useState<StatusFilter>('all');
+   const [exporting, setExporting] = useState(false);
++  const [takingBack, setTakingBack] = useState<string | null>(null);
+   useDocumentTitle('Manage orders');
+ 
+   const visible = useMemo(
+@@ -48,14 +47,19 @@ export function AdminOrdersPage() {
+     [state, filter],
+   );
+ 
++  const replace = useCallback(
++    (updated: Order) => setOrders((list) => list.map((o) => (o.id === updated.id ? updated : o))),
++    [setOrders],
++  );
++  const stopTakingBack = useCallback(() => setTakingBack(null), []);
++
+   if (state.status === 'loading') return <Spinner label="Loading orders…" />;
+   if (state.status === 'error') return <ErrorMessage error={state.error} />;
+ 
+   const advance = async (order: Order, status: OrderStatus) => {
+     try {
+-      const updated = await api.updateOrderStatus(order.id, status);
+-      setOrders((list) => list.map((o) => (o.id === updated.id ? updated : o)));
+-      toast.show(`Order #${order.number} is ${statusLabel(status).toLowerCase()}`);
++      replace(await api.updateOrderStatus(order.id, status));
++      toast.show(`Order #${order.number} is ${ORDER_STATUS_LABELS[status].toLowerCase()}`);
+     } catch (error) {
+       toast.show(error instanceof Error ? error.message : 'Could not update the order', 'error');
+     }
+@@ -65,13 +69,20 @@ export function AdminOrdersPage() {
+     { key: 'number', header: 'Order', cell: (o) => `#${o.number}` },
+     { key: 'placed', header: 'Placed', cell: (o) => formatDateTime(o.placedAt) },
+     { key: 'customer', header: 'Customer', cell: (o) => o.customer.fullName },
+-    { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
+-    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatMoney(o.total) },
+-    { key: 'status', header: 'Status', cell: (o) => statusLabel(o.status) },
++    { key: 'items', header: 'Items', align: 'end', cell: itemsKept },
++    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatMoney(o.total - refundedSoFar(o)) },
++    { key: 'status', header: 'Status', cell: (o) => ORDER_STATUS_LABELS[o.status] },
+     {
+       key: 'actions',
+       header: 'Actions',
+       cell: (o) => {
++        if (o.status === 'delivered' || o.status === 'partly_returned') {
++          return (
++            <Button size="sm" aria-label={`Take back items of #${o.number}`} onClick={() => setTakingBack(o.id)}>
++              Take back items
++            </Button>
++          );
++        }
+         const step = NEXT_STEP[o.status];
+         return step ? (
+           <Button size="sm" aria-label={`Mark #${o.number} ${step.verb}`} onClick={() => void advance(o, step.status)}>
+@@ -83,6 +94,8 @@ export function AdminOrdersPage() {
+   ];
+ 
+   const csv = exporting ? ordersToCsv(visible) : '';
++  // From all orders, not the visible ones: the status it gets may be one the list leaves out.
++  const orderTakenBack = state.data.find((o) => o.id === takingBack);
+ 
+   return (
+     <div className="admin-page">
+@@ -104,6 +117,9 @@ export function AdminOrdersPage() {
+         </Button>
+       </div>
+       <Table caption="All orders" columns={columns} rows={visible} rowKey={(o) => o.id} emptyMessage="No orders match." />
++      {orderTakenBack && (
++        <TakeBackItems key={orderTakenBack.id} order={orderTakenBack} onChange={replace} onClose={stopTakingBack} />
++      )}
+       <Modal
+         open={exporting}
+         title="Export orders"
+diff --git a/src/features/admin/TakeBackItems.tsx b/src/features/admin/TakeBackItems.tsx
+new file mode 100644
+index 0000000..44599d1
+--- /dev/null
++++ b/src/features/admin/TakeBackItems.tsx
+@@ -0,0 +1,98 @@
++import { useState } from 'react';
++import { useApi } from '../../api/client';
++import { ApiError, type Order } from '../../api/types';
++import { Button } from '../../components/Button';
++import { Modal } from '../../components/Modal';
++import { QuantityInput } from '../../components/QuantityInput';
++import { useToast } from '../../components/Toast';
++import { formatMoney } from '../../utils/money';
++import { pluralize } from '../../utils/strings';
++import { refundFor, returnedPerLine } from '../orders/returns';
++
++interface TakeBackItemsProps {
++  order: Order;
++  onChange: (order: Order) => void;
++  /** Keep it the same between renders: the window takes the focus anew when it changes. */
++  onClose: () => void;
++}
++
++/** Records what came back of an order: how many of each item, and what the customer gets for them. */
++export function TakeBackItems({ order, onChange, onClose }: TakeBackItemsProps) {
++  const api = useApi();
++  const toast = useToast();
++  const [counts, setCounts] = useState<Record<string, number>>({});
++  const [busy, setBusy] = useState(false);
++  const [problem, setProblem] = useState<string | null>(null);
++
++  const returned = returnedPerLine(order);
++  const lines = order.lines
++    .map(({ productId }) => ({ productId, quantity: counts[productId] ?? 0 }))
++    .filter((line) => line.quantity > 0);
++  const refund = refundFor(order, lines);
++
++  const record = async () => {
++    setBusy(true);
++    setProblem(null);
++    try {
++      onChange(await api.recordReturn(order.id, { lines, returnsSeen: order.returns?.length ?? 0 }));
++      const items = lines.reduce((n, line) => n + line.quantity, 0);
++      toast.show(`Took back ${pluralize(items, 'item')} of order #${order.number}, refund ${formatMoney(refund)}`);
++      onClose();
++    } catch (error) {
++      setProblem(error instanceof Error ? error.message : 'Could not record the return');
++      if (error instanceof ApiError && error.status === 409) {
++        setCounts({});
++        // Show what is there by now, so that the next try starts from it.
++        await api.getOrder(order.id).then(onChange, () => undefined);
++      }
++      setBusy(false);
++    }
++  };
++
++  return (
++    <Modal
++      open
++      title={`Take back items of order #${order.number}`}
++      onClose={onClose}
++      actions={
++        <>
++          <Button onClick={onClose}>Cancel</Button>
++          <Button variant="primary" disabled={busy || lines.length === 0} onClick={() => void record()}>
++            Record return
++          </Button>
++        </>
++      }
++    >
++      <ul className="take-back" aria-label="Items of the order">
++        {order.lines.map((line, i) => {
++          const left = line.quantity - returned[i];
++          return (
++            <li key={line.productId} className="take-back__item">
++              <span>
++                {line.name}{' '}
++                <span className="muted">
++                  {line.quantity} bought{returned[i] > 0 && `, ${returned[i]} returned`}
++                </span>
++              </span>
++              {left > 0 && (
++                <QuantityInput
++                  label={line.name}
++                  value={counts[line.productId] ?? 0}
++                  min={0}
++                  max={left}
++                  onChange={(quantity) => setCounts((current) => ({ ...current, [line.productId]: quantity }))}
++                />
++              )}
++            </li>
++          );
++        })}
++      </ul>
++      <p aria-live="polite">Refund: {formatMoney(refund)}</p>
++      {problem && (
++        <p role="alert" className="error-message">
++          {problem}
++        </p>
++      )}
++    </Modal>
++  );
++}
+diff --git a/src/features/admin/admin.css b/src/features/admin/admin.css
+index d96351a..648b621 100644
+--- a/src/features/admin/admin.css
++++ b/src/features/admin/admin.css
+@@ -6,3 +6,5 @@
+ .admin-toolbar { display: flex; justify-content: space-between; align-items: end; gap: 1rem; margin-bottom: 0.75rem; }
+ .admin-export textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 0.8rem; }
+ .admin-filter { display: flex; gap: 0.4rem; align-items: center; }
++.take-back { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
++.take-back__item { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+diff --git a/src/features/admin/ordersCsv.test.ts b/src/features/admin/ordersCsv.test.ts
+index 3ba5a5c..34fc1df 100644
+--- a/src/features/admin/ordersCsv.test.ts
++++ b/src/features/admin/ordersCsv.test.ts
+@@ -17,13 +17,13 @@ describe('ordersToCsv', () => {
+     ]);
+ 
+     expect(csv.split('\n')).toEqual([
+-      'order,placed,customer,email,country,items,subtotal,discount,shipping,total,status,return_by',
+-      '100500,2026-03-05,"Lovelace, Ada",ada@example.com,GB,2,36.00,0.00,4.99,40.99,placed,2026-04-04',
++      'order,placed,customer,email,country,items,subtotal,discount,shipping,total,status,return_by,items_returned,refunded',
++      '100500,2026-03-05,"Lovelace, Ada",ada@example.com,GB,2,36.00,0.00,4.99,40.99,placed,2026-04-04,0,0.00',
+     ]);
+   });
+ 
+   it('leaves the return date empty for a cancelled order', () => {
+     const csv = ordersToCsv([makeOrder({ status: 'cancelled' })]);
+-    expect(csv.split('\n')[1].endsWith(',cancelled,')).toBe(true);
++    expect(csv.split('\n')[1].endsWith(',cancelled,,0,0.00')).toBe(true);
+   });
+ });
+diff --git a/src/features/admin/ordersCsv.ts b/src/features/admin/ordersCsv.ts
+index e615f71..cdccf1d 100644
+--- a/src/features/admin/ordersCsv.ts
++++ b/src/features/admin/ordersCsv.ts
+@@ -1,7 +1,7 @@
+ import type { Order } from '../../api/types';
+ import { toCsv } from '../../utils/csv';
+ import { centsToInput } from '../../utils/money';
+-import { returnByDate } from '../orders/returns';
++import { itemsReturned, refundedSoFar, returnByDate } from '../orders/returns';
+ 
+ export const ORDER_CSV_HEADER = [
+   'order',
+@@ -16,9 +16,14 @@ export const ORDER_CSV_HEADER = [
+   'total',
+   'status',
+   'return_by',
++  'items_returned',
++  'refunded',
+ ];
+ 
+-/** The finance team's export: amounts in dollars with two decimals, dates as YYYY-MM-DD (UTC). */
++/**
++ * The finance team's export: amounts in dollars with two decimals, dates as YYYY-MM-DD (UTC).
++ * Items and amounts stay what was sold; what came back has columns of its own.
++ */
+ export function ordersToCsv(orders: Order[]): string {
+   return toCsv([
+     ORDER_CSV_HEADER,
+@@ -34,7 +39,9 @@ export function ordersToCsv(orders: Order[]): string {
+       centsToInput(order.shipping),
+       centsToInput(order.total),
+       order.status,
+-      order.status === 'cancelled' ? '' : returnByDate(order.placedAt).slice(0, 10),
++      order.status === 'cancelled' || order.status === 'returned' ? '' : returnByDate(order.placedAt).slice(0, 10),
++      itemsReturned(order),
++      centsToInput(refundedSoFar(order)),
+     ]),
+   ]);
+ }
+diff --git a/src/features/checkout/OrderConfirmationPage.tsx b/src/features/checkout/OrderConfirmationPage.tsx
+index 4717a20..3c55b0a 100644
+--- a/src/features/checkout/OrderConfirmationPage.tsx
++++ b/src/features/checkout/OrderConfirmationPage.tsx
+@@ -6,7 +6,7 @@ import { useAsync } from '../../hooks/useAsync';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { formatDate, formatDateTime } from '../../utils/dates';
+ import { formatMoney } from '../../utils/money';
+-import { returnByDate } from '../orders/returns';
++import { refundedSoFar, returnByDate, returnedPerLine } from '../orders/returns';
+ import { dispatchConfirmation } from '../shipping/dispatch';
+ 
+ export function OrderConfirmationPage() {
+@@ -19,6 +19,8 @@ export function OrderConfirmationPage() {
+   if (state.status === 'error') return <ErrorMessage error={state.error} />;
+ 
+   const order = state.data;
++  const returned = returnedPerLine(order);
++  const refunded = refundedSoFar(order);
+   return (
+     <section className="order-confirmation">
+       <h1>Thank you for your order</h1>
+@@ -27,19 +29,27 @@ export function OrderConfirmationPage() {
+         way to {order.customer.email}.
+       </p>
+       <ul>
+-        {order.lines.map((line) => (
++        {order.lines.map((line, i) => (
+           <li key={line.productId}>
+             {line.quantity} × {line.name} — {formatMoney(line.unitPrice * line.quantity)}
++            {returned[i] > 0 && <span className="muted"> ({returned[i]} returned)</span>}
+           </li>
+         ))}
+       </ul>
+       <p>
+         Total paid: <strong>{formatMoney(order.total)}</strong>
+       </p>
++      {order.returns && (
++        <p>
++          Refunded: <strong>{formatMoney(refunded)}</strong>
++        </p>
++      )}
+       {order.status === 'placed' && <p>{dispatchConfirmation(new Date(order.placedAt))}</p>}
+-      <p className="order-confirmation__returns">
+-        You can return items until {formatDate(returnByDate(order.placedAt))}. <Link to="/returns">Returns policy</Link>
+-      </p>
++      {order.status !== 'returned' && (
++        <p className="order-confirmation__returns">
++          You can return items until {formatDate(returnByDate(order.placedAt))}. <Link to="/returns">Returns policy</Link>
++        </p>
++      )}
+       <p>
+         <Link to="/products">Continue shopping</Link> · <Link to="/orders">See all your orders</Link>
+       </p>
+diff --git a/src/features/orders/OrderHistoryPage.tsx b/src/features/orders/OrderHistoryPage.tsx
+index cc7a1f8..328f62e 100644
+--- a/src/features/orders/OrderHistoryPage.tsx
++++ b/src/features/orders/OrderHistoryPage.tsx
+@@ -16,7 +16,8 @@ import { formatPrice, toDollars } from '../../utils/legacyFormat';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useRecentOrders } from './recentOrders';
+-import { RETURN_WINDOW_DAYS } from './returns';
++import { ORDER_STATUS_LABELS } from './orderStatus';
++import { RETURN_WINDOW_DAYS, itemsKept, refundedSoFar } from './returns';
+ import './orders.css';
+ 
+ const DAY_MS = 24 * 60 * 60 * 1000;
+@@ -26,13 +27,6 @@ function returnBy(order: Order): string {
+   return formatDate(new Date(Date.parse(order.placedAt) + 30 * DAY_MS).toISOString());
+ }
+ 
+-const STATUS_LABELS: Record<Order['status'], string> = {
+-  placed: 'Placed',
+-  shipped: 'Shipped',
+-  delivered: 'Delivered',
+-  cancelled: 'Cancelled',
+-};
+-
+ export function OrderHistoryPage() {
+   const api = useApi();
+   const navigate = useNavigate();
+@@ -93,14 +87,14 @@ export function OrderHistoryPage() {
+   const columns: Column<Order>[] = [
+     { key: 'number', header: 'Order', cell: (o) => <Link to={`/orders/${o.id}`}>#{o.number}</Link> },
+     { key: 'placed', header: 'Placed', cell: (o) => formatDate(o.placedAt) },
+-    { key: 'items', header: 'Items', align: 'end', cell: (o) => o.lines.reduce((n, l) => n + l.quantity, 0) },
+-    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatPrice(toDollars(o.total)) },
+-    { key: 'status', header: 'Status', cell: (o) => STATUS_LABELS[o.status] },
++    { key: 'items', header: 'Items', align: 'end', cell: itemsKept },
++    { key: 'total', header: 'Total', align: 'end', cell: (o) => formatPrice(toDollars(o.total - refundedSoFar(o))) },
++    { key: 'status', header: 'Status', cell: (o) => ORDER_STATUS_LABELS[o.status] },
+     {
+       key: 'returns',
+       header: 'Return by',
+       cell: (o) =>
+-        o.status === 'cancelled' ? (
++        o.status === 'cancelled' || o.status === 'returned' ? (
+           '—'
+         ) : (
+           <>
+diff --git a/src/features/orders/orderStatus.ts b/src/features/orders/orderStatus.ts
+new file mode 100644
+index 0000000..484a514
+--- /dev/null
++++ b/src/features/orders/orderStatus.ts
+@@ -0,0 +1,11 @@
++import type { OrderStatus } from '../../api/types';
++
++/** What an order's status is called wherever people read it, in the order the statuses follow each other. */
++export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
++  placed: 'Placed',
++  shipped: 'Shipped',
++  delivered: 'Delivered',
++  cancelled: 'Cancelled',
++  partly_returned: 'Partly returned',
++  returned: 'Returned',
++};
+diff --git a/src/features/orders/returns.ts b/src/features/orders/returns.ts
+index fb0df94..962019d 100644
+--- a/src/features/orders/returns.ts
++++ b/src/features/orders/returns.ts
+@@ -1,3 +1,4 @@
++import type { Order, OrderLine } from '../../api/types';
+ import { addDays } from '../../utils/dates';
+ 
+ /** Days a customer has to send something back, counted from the order date. */
+@@ -7,3 +8,53 @@ export const RETURN_WINDOW_DAYS = 30;
+ export function returnByDate(placedAt: string): string {
+   return addDays(placedAt, RETURN_WINDOW_DAYS);
+ }
++
++/** How many of each line have come back, in the order's own order. */
++export function returnedPerLine(order: Order): number[] {
++  return order.lines.map((line) =>
++    (order.returns ?? [])
++      .flatMap((r) => r.lines)
++      .reduce((n, back) => (back.productId === line.productId ? n + back.quantity : n), 0),
++  );
++}
++
++/** What was paid for each line: its price less its part of the order's discount. The lines add up to the cent. */
++function paidPerLine(order: Order): number[] {
++  let goodsLeft = order.subtotal;
++  let discountLeft = order.discount;
++  return order.lines.map((line) => {
++    const price = line.unitPrice * line.quantity;
++    const share = goodsLeft === 0 ? 0 : Math.round((discountLeft * price) / goodsLeft);
++    goodsLeft -= price;
++    discountLeft -= share;
++    return price - share;
++  });
++}
++
++/**
++ * What the customer gets back for `lines`, on top of what came back before.
++ * Each refund is the difference between two running totals, so that however an
++ * order comes back, the refunds add up to what was paid for the goods.
++ */
++export function refundFor(order: Order, lines: OrderLine[]): number {
++  const paid = paidPerLine(order);
++  const before = returnedPerLine(order);
++  return order.lines.reduce((sum, line, i) => {
++    const now = before[i] + (lines.find((l) => l.productId === line.productId)?.quantity ?? 0);
++    const upTo = (count: number) => Math.round((paid[i] * count) / line.quantity);
++    return sum + upTo(now) - upTo(before[i]);
++  }, 0);
++}
++
++export function refundedSoFar(order: Order): number {
++  return (order.returns ?? []).reduce((sum, r) => sum + r.refund, 0);
++}
++
++export function itemsReturned(order: Order): number {
++  return returnedPerLine(order).reduce((sum, n) => sum + n, 0);
++}
++
++/** How many items the customer has kept. */
++export function itemsKept(order: Order): number {
++  return order.lines.reduce((n, line) => n + line.quantity, 0) - itemsReturned(order);
++}
