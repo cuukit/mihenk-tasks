@@ -1,0 +1,9 @@
+id: app-13
+title: Take back part of an order
+fixture: shop-web-app
+set: dev
+tags: { complexity: high, area: fullstack, kind: feature }
+expect: solved
+budget: { minutes: 120 }
+unprotected: [src/features/admin/ordersCsv.test.ts, src/features/admin/AdminOrdersPage.test.tsx] # pin the export's columns, which get two more
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
