@@ -1,0 +1,552 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/src/api/cachedClient.ts b/src/api/cachedClient.ts
+index 7a548c0..1c2bc26 100644
+--- a/src/api/cachedClient.ts
++++ b/src/api/cachedClient.ts
+@@ -19,6 +19,8 @@ export const CATALOG_TTL_MS = 5 * 60_000;
+  * for a few minutes. Shoppers go back and forth between the list and product
+  * pages a lot, and shop-api's listing is the slowest call we make.
+  *
++ * A `fresh` product is read from the API and renews the cache.
++ *
+  * Only reads are cached. Orders, promotions and reviews always go to the API.
+  */
+ export function withCatalogCache(client: ApiClient, options: CatalogCacheOptions = {}): ApiClient {
+@@ -42,7 +44,10 @@ export function withCatalogCache(client: ApiClient, options: CatalogCacheOptions
+     ...client,
+     listCategories: () => cached('categories', () => client.listCategories()),
+     listProducts: () => cached('products', () => client.listProducts()),
+-    getProduct: (id) => cached(`product:${id}`, () => client.getProduct(id)),
++    getProduct: (id, { fresh = false } = {}) => {
++      if (fresh) entries.delete(`product:${id}`);
++      return cached(`product:${id}`, () => client.getProduct(id));
++    },
+     async updateProduct(id, patch) {
+       const updated = await client.updateProduct(id, patch);
+       entries.set(`product:${id}`, { storedAt: now(), value: Promise.resolve(updated) });
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 8493026..8ce1d90 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -22,7 +22,8 @@ export interface ApiClient {
+   listProducts(): Promise<Product[]>;
+   /** Admin listing: every product, hidden ones included. */
+   listAllProducts(): Promise<Product[]>;
+-  getProduct(id: string): Promise<Product>;
++  /** `fresh`: as it is this moment, past the catalogue cache. For what people are about to pay for. */
++  getProduct(id: string, options?: { fresh?: boolean }): Promise<Product>;
+   updateProduct(id: string, patch: ProductPatch): Promise<Product>;
+   /** Admin only: sets stock for many products at once (the weekly warehouse count). Resolves to the updated products. */
+   importStock(counts: StockCount[]): Promise<Product[]>;
+diff --git a/src/api/memoryClient.ts b/src/api/memoryClient.ts
+index e1ddb54..623804a 100644
+--- a/src/api/memoryClient.ts
++++ b/src/api/memoryClient.ts
+@@ -119,6 +119,10 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+       if (input.lines.length === 0) throw new ApiError('Order has no lines', 422);
+       const lines = input.lines.map((line) => {
+         const product = find(line.productId);
++        if (!product.active) throw new ApiError(`${product.name} is no longer available`, 409);
++        if (line.unitPrice !== undefined && line.unitPrice !== product.price) {
++          throw new ApiError(`The price of ${product.name} has changed`, 409);
++        }
+         if (line.quantity > product.stock) {
+           throw new ApiError(`Only ${product.stock} of ${product.name} left`, 409);
+         }
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 91a2609..80e7888 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -60,7 +60,8 @@ export interface Customer {
+ 
+ export interface CreateOrderInput {
+   customer: Customer;
+-  lines: OrderLine[];
++  /** `unitPrice` is the price the shopper was shown; the API answers 409 when it is another one by now. */
++  lines: Array<OrderLine & { unitPrice?: number }>;
+   /** Optional promotion code; the API applies it again server-side. */
+   promoCode?: string;
+ }
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..b9b0ab5 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,28 +1,68 @@
+ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
++import type { Product } from '../../api/types';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+-import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
++import { formatMoney } from '../../utils/money';
++import { useFreshProducts, useKeepFresh, type FreshProducts } from '../products/freshProducts';
++import { cartReducer, emptyCart, type CartAction, type CartLine, type CartState } from './cartReducer';
+ import { computeTotals, type CartTotals } from './totals';
+ 
+ const STORAGE_KEY = 'shop-web:cart:v2';
+ 
++/** A line of the cart as it is now: price, stock and quantity are today's. */
++export interface CartItem extends CartLine {
++  /** False for what is sold out or no longer sold: it stays in the cart, but does not count. */
++  buyable: boolean;
++  /** False once we have stopped selling it. */
++  sold: boolean;
++  /** What has changed since it was put in, in words. */
++  changes: string[];
++}
++
+ interface CartContextValue {
+-  cart: CartState;
++  /** Every line, also those that can't be bought. */
++  cart: { lines: CartItem[] };
++  /** The lines that count and are ordered. */
++  buyable: CartItem[];
+   totals: CartTotals;
+   dispatch: (action: CartAction) => void;
++  /** Asks the API for today's prices and stock. Pages that show the cart use `useCurrentCart`. */
++  refresh: () => Promise<void>;
+ }
+ 
+ const CartContext = createContext<CartContextValue | null>(null);
+ 
++function toItem(line: CartLine, product: Product | null | undefined): CartItem {
++  if (product === undefined) return { ...line, buyable: true, sold: true, changes: [] };
++  if (!product?.active) return { ...line, buyable: false, sold: false, changes: ['No longer available'] };
++  const { price, stock } = product;
++  if (stock === 0) return { ...line, price, stock, buyable: false, sold: true, changes: ['Out of stock'] };
++  const changes = [
++    ...(price === line.price ? [] : [`was ${formatMoney(line.price)}`]),
++    ...(stock < line.quantity ? [`Only ${stock} left`] : []),
++  ];
++  return { ...line, price, stock, quantity: Math.min(line.quantity, stock), buyable: true, sold: true, changes };
++}
++
++/** The reducer stops quantities at the stock of a line, so it has to be the one we know by now. */
++function withStock(cart: CartState, products: FreshProducts): CartState {
++  return { ...cart, lines: cart.lines.map((line) => ({ ...line, stock: products[line.productId]?.stock ?? line.stock })) };
++}
++
+ export function CartProvider({ children }: { children: ReactNode }) {
+   // useLocalStorage + reducer rather than useReducer so the cart survives reloads.
+   const [cart, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  const [products, refresh] = useFreshProducts(cart.lines.map((line) => line.productId));
+ 
+   const dispatch = useCallback(
+-    (action: CartAction) => setCart((current) => cartReducer(current, action)),
+-    [setCart],
++    (action: CartAction) => setCart((current) => cartReducer(withStock(current, products), action)),
++    [setCart, products],
+   );
+ 
+-  const value = useMemo(() => ({ cart, totals: computeTotals(cart.lines), dispatch }), [cart, dispatch]);
++  const value = useMemo(() => {
++    const lines = cart.lines.map((line) => toItem(line, products[line.productId]));
++    const buyable = lines.filter((line) => line.buyable);
++    return { cart: { lines }, buyable, totals: computeTotals(buyable), dispatch, refresh };
++  }, [cart, products, dispatch, refresh]);
+ 
+   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+ }
+@@ -32,3 +72,10 @@ export function useCart(): CartContextValue {
+   if (!value) throw new Error('useCart must be used inside <CartProvider>');
+   return value;
+ }
++
++/** The cart for the pages people decide on: up to date when they are opened and come back to. */
++export function useCurrentCart(): CartContextValue {
++  const cart = useCart();
++  useKeepFresh(cart.refresh);
++  return cart;
++}
+diff --git a/src/features/cart/CartLineItem.tsx b/src/features/cart/CartLineItem.tsx
+index fe51cfa..a3bca9f 100644
+--- a/src/features/cart/CartLineItem.tsx
++++ b/src/features/cart/CartLineItem.tsx
+@@ -4,14 +4,14 @@ import { QuantityInput } from '../../components/QuantityInput';
+ import { formatMoney } from '../../utils/money';
+ import { stockBadge } from '../../utils/stock';
+ import { useSavedItems } from '../saved/SavedItemsContext';
+-import type { CartLine } from './cartReducer';
+-import { useCart } from './CartContext';
++import { useCart, type CartItem } from './CartContext';
+ 
+-export function CartLineItem({ line }: { line: CartLine }) {
++export function CartLineItem({ line }: { line: CartItem }) {
+   const { dispatch } = useCart();
+   const { save } = useSavedItems();
+   const { track } = useAnalytics();
+-  const lowStock = stockBadge(line.stock);
++  // Running low is worth a word even when nothing has changed.
++  const lowStock = line.buyable && !line.changes.some((c) => c.startsWith('Only')) ? stockBadge(line.stock) : null;
+ 
+   const remove = () => {
+     dispatch({ type: 'remove', productId: line.productId });
+@@ -24,28 +24,39 @@ export function CartLineItem({ line }: { line: CartLine }) {
+         <Link to={`/products/${line.productId}`} className="cart-line__name">
+           {line.name}
+         </Link>
+-        <span className="cart-line__unit">{formatMoney(line.price)} each</span>
++        {line.sold && <span className="cart-line__unit">{formatMoney(line.price)} each</span>}
++        {line.changes.map((change) => (
++          <span key={change} className="cart-line__stock">
++            {change}
++          </span>
++        ))}
+         {lowStock && <span className="cart-line__stock">{lowStock}</span>}
+       </div>
+-      <QuantityInput
+-        label={`Quantity for ${line.name}`}
+-        value={line.quantity}
+-        max={line.stock}
+-        onChange={(quantity) => dispatch({ type: 'setQuantity', productId: line.productId, quantity })}
+-      />
+-      <span className="cart-line__total">{formatMoney(line.price * line.quantity)}</span>
++      {line.buyable && (
++        <>
++          <QuantityInput
++            label={`Quantity for ${line.name}`}
++            value={line.quantity}
++            max={line.stock}
++            onChange={(quantity) => dispatch({ type: 'setQuantity', productId: line.productId, quantity })}
++          />
++          <span className="cart-line__total">{formatMoney(line.price * line.quantity)}</span>
++        </>
++      )}
+       <span className="cart-line__actions">
+-        <button
+-          type="button"
+-          className="cart-line__save"
+-          aria-label={`Save ${line.name} for later`}
+-          onClick={() => {
+-            save({ productId: line.productId, name: line.name, price: line.price });
+-            remove();
+-          }}
+-        >
+-          Save for later
+-        </button>
++        {line.sold && (
++          <button
++            type="button"
++            className="cart-line__save"
++            aria-label={`Save ${line.name} for later`}
++            onClick={() => {
++              save({ productId: line.productId, name: line.name, price: line.price });
++              remove();
++            }}
++          >
++            Save for later
++          </button>
++        )}
+         <button type="button" className="cart-line__remove" aria-label={`Remove ${line.name}`} onClick={remove}>
+           Remove
+         </button>
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..a930fa6 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -5,13 +5,13 @@ import { EmptyState } from '../../components/EmptyState';
+ import { Modal } from '../../components/Modal';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { pluralize } from '../../utils/strings';
+-import { useCart } from './CartContext';
++import { useCurrentCart } from './CartContext';
+ import { CartLineItem } from './CartLineItem';
+ import { CartSummary } from './CartSummary';
+ import './cart.css';
+ 
+ export function CartPage() {
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, totals, dispatch } = useCurrentCart();
+   const [confirmingClear, setConfirmingClear] = useState(false);
+   useDocumentTitle('Cart');
+ 
+@@ -41,9 +41,11 @@ export function CartPage() {
+       </div>
+       <aside>
+         <CartSummary totals={totals} />
+-        <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+-          Go to checkout
+-        </Link>
++        {totals.itemCount > 0 && (
++          <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
++            Go to checkout
++          </Link>
++        )}
+       </aside>
+       <Modal
+         open={confirmingClear}
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..1ea1db2 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -19,7 +19,7 @@ export function computeTotals(lines: CartLine[]): CartTotals {
+   if (itemCount === 0) {
+     return { itemCount, subtotal: 0, shipping: 0, total: 0, freeShippingRemaining: FREE_SHIPPING_THRESHOLD };
+   }
+-  const freeShipping = subtotal > FREE_SHIPPING_THRESHOLD;
++  const freeShipping = subtotal >= FREE_SHIPPING_THRESHOLD;
+   const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
+   return {
+     itemCount,
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..66621ea 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -1,12 +1,13 @@
+ import { useEffect, useRef, useState, type FormEvent } from 'react';
+ import { Link, useNavigate } from 'react-router';
+ import { useApi } from '../../api/client';
++import { ApiError } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { useCart } from '../cart/CartContext';
++import { useCurrentCart } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
+ import { useRecentOrders } from '../orders/recentOrders';
+ import { DispatchNote } from '../shipping/DispatchNote';
+@@ -23,7 +24,7 @@ import './checkout.css';
+ export function CheckoutPage() {
+   const api = useApi();
+   const navigate = useNavigate();
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, buyable, totals, dispatch, refresh } = useCurrentCart();
+   const [values, setValues] = useState<CheckoutValues>(emptyCheckout);
+   const [errors, setErrors] = useState<CheckoutErrors>({});
+   const [submitting, setSubmitting] = useState(false);
+@@ -33,7 +34,7 @@ export function CheckoutPage() {
+   const [, rememberOrder] = useRecentOrders();
+   useDocumentTitle('Checkout');
+ 
+-  const hasLines = cart.lines.length > 0;
++  const hasLines = buyable.length > 0;
+   useEffect(() => {
+     if (hasLines) track({ name: 'checkout_started', itemCount: totals.itemCount, subtotal: totals.subtotal });
+     // Once per visit to the page, not on every quantity change.
+@@ -70,14 +71,17 @@ export function CheckoutPage() {
+     try {
+       const order = await api.createOrder({
+         customer: values,
+-        lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
++        lines: buyable.map(({ productId, quantity, price }) => ({ productId, quantity, unitPrice: price })),
+       });
+       rememberOrder(order.id);
+       track({ name: 'order_placed', orderId: order.id, total: order.total });
+       dispatch({ type: 'clear' });
+       navigate(`/orders/${order.id}`);
+     } catch (error) {
+-      setSubmitError(error instanceof Error ? error.message : 'Could not place the order');
++      const reason = error instanceof Error ? error.message : 'Could not place the order';
++      const changed = error instanceof ApiError && (error.status === 409 || error.status === 404);
++      if (changed) await refresh();
++      setSubmitError(changed ? `${reason}. Your order is not placed yet: please check the new total.` : reason);
+       setSubmitting(false);
+     }
+   };
+@@ -146,12 +150,27 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
+-          {submitting ? 'Placing order…' : 'Place order'}
+-        </Button>
++        {buyable.length > 0 ? (
++          <Button type="submit" variant="primary" disabled={submitting}>
++            {submitting ? 'Placing order…' : 'Place order'}
++          </Button>
++        ) : (
++          <p>
++            Nothing in your cart can be bought just now. <Link to="/cart">Back to the cart</Link>
++          </p>
++        )}
+       </form>
+       <aside>
+         <CartSummary totals={totals} showShippingHint={false} />
++        <ul className="checkout-changes" aria-label="Changes in your cart" aria-live="polite">
++          {cart.lines
++            .filter((item) => item.changes.length > 0)
++            .map((item) => (
++              <li key={item.productId}>
++                {item.name}: {item.changes.join(', ')}
++              </li>
++            ))}
++        </ul>
+         <DispatchNote />
+       </aside>
+     </div>
+diff --git a/src/features/checkout/checkout.css b/src/features/checkout/checkout.css
+index c029ffd..4a5599b 100644
+--- a/src/features/checkout/checkout.css
++++ b/src/features/checkout/checkout.css
+@@ -6,3 +6,5 @@
+ @media (max-width: 760px) {
+   .checkout-page { grid-template-columns: minmax(0, 1fr); }
+ }
++.checkout-changes { margin: 1rem 0; padding-left: 1.25rem; }
++.checkout-changes:empty { display: none; }
+diff --git a/src/features/products/freshProducts.ts b/src/features/products/freshProducts.ts
+new file mode 100644
+index 0000000..a8a022d
+--- /dev/null
++++ b/src/features/products/freshProducts.ts
+@@ -0,0 +1,52 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { useApi } from '../../api/client';
++import { ApiError, type Product } from '../../api/types';
++
++/** Products by id as they are now. Null: there is none any more. Not in here: not known (yet). */
++export type FreshProducts = Partial<Record<string, Product | null>>;
++
++/**
++ * These products past the catalogue cache, for places where a price or a stock
++ * of some minutes ago is wrong. Nothing is read until `refresh` is called.
++ */
++export function useFreshProducts(ids: string[]) {
++  const api = useApi();
++  const [products, setProducts] = useState<FreshProducts>({});
++  const asked = useRef(0);
++  const key = ids.join(',');
++
++  const refresh = useCallback(async () => {
++    const turn = (asked.current += 1);
++    const found = await Promise.all(
++      (key === '' ? [] : key.split(',')).map(async (id): Promise<[string, Product | null] | null> => {
++        try {
++          return [id, await api.getProduct(id, { fresh: true })];
++        } catch (error) {
++          // Only the API can say that a product is gone; no answer says nothing about it.
++          return error instanceof ApiError && error.status === 404 ? [id, null] : null;
++        }
++      }),
++    );
++    // A later question has the newer answer, whichever arrives last.
++    if (turn !== asked.current) return;
++    setProducts((known) => ({ ...known, ...Object.fromEntries(found.filter((entry) => entry !== null)) }));
++  }, [api, key]);
++
++  return [products, refresh] as const;
++}
++
++/** Refreshes when the page is opened and whenever somebody comes back to the window. */
++export function useKeepFresh(refresh: () => Promise<void>) {
++  useEffect(() => {
++    const onReturn = () => {
++      if (document.visibilityState === 'visible') void refresh();
++    };
++    void refresh();
++    window.addEventListener('focus', onReturn);
++    document.addEventListener('visibilitychange', onReturn);
++    return () => {
++      window.removeEventListener('focus', onReturn);
++      document.removeEventListener('visibilitychange', onReturn);
++    };
++  }, [refresh]);
++}
+diff --git a/src/features/saved/SavedPage.tsx b/src/features/saved/SavedPage.tsx
+index 83d1291..20dd26b 100644
+--- a/src/features/saved/SavedPage.tsx
++++ b/src/features/saved/SavedPage.tsx
+@@ -10,6 +10,7 @@ import { formatPrice, toDollars } from '../../utils/legacyFormat';
+ import { pluralize } from '../../utils/strings';
+ import { useCart } from '../cart/CartContext';
+ import { useCatalog } from '../products/CatalogContext';
++import { useFreshProducts, useKeepFresh } from '../products/freshProducts';
+ import { priceDrop, savedTotal } from './savedItems';
+ import { useSavedItems } from './SavedItemsContext';
+ import './saved.css';
+@@ -20,6 +21,8 @@ export function SavedPage() {
+   const { track } = useAnalytics();
+   const toast = useToast();
+   const catalog = useCatalog();
++  const [fresh, refresh] = useFreshProducts(items.map((item) => item.productId));
++  useKeepFresh(refresh);
+   useDocumentTitle('Saved for later');
+ 
+   if (items.length === 0) {
+@@ -32,8 +35,13 @@ export function SavedPage() {
+     );
+   }
+ 
+-  const current = (productId: string): Product | undefined => catalog.find(productId);
+-  const loaded = catalog.ready;
++  // The listing of this visit until today's answer is here.
++  const current = (productId: string): Product | undefined => {
++    const product = fresh[productId];
++    if (product === undefined) return catalog.find(productId);
++    return product?.active ? product : undefined;
++  };
++  const loaded = catalog.ready || items.every((item) => fresh[item.productId] !== undefined);
+ 
+   const moveToCart = (product: Product) => {
+     dispatch({ type: 'add', product, quantity: 1 });
+diff --git a/src/hooks/useLocalStorage.ts b/src/hooks/useLocalStorage.ts
+index a4aa053..72cb1c5 100644
+--- a/src/hooks/useLocalStorage.ts
++++ b/src/hooks/useLocalStorage.ts
+@@ -1,26 +1,52 @@
+-import { useEffect, useState } from 'react';
++import { useCallback, useEffect, useRef, useState } from 'react';
+ 
+ /**
+- * State mirrored to localStorage under `key`. Falls back to `initial` when the
+- * stored value is missing or not valid JSON (an old format, a manual edit).
++ * State kept in localStorage under `key`, the same in every window of the
++ * browser. Falls back to `initial` when the stored value is missing or not
++ * valid JSON (an old format, a manual edit).
+  */
+ export function useLocalStorage<T>(key: string, initial: T) {
+-  const [value, setValue] = useState<T>(() => {
++  // What this window knows; only used where the storage can't be (private mode, quota).
++  const latest = useRef(initial);
++
++  const read = useCallback((): T => {
+     try {
+       const raw = window.localStorage.getItem(key);
+-      return raw === null ? initial : (JSON.parse(raw) as T);
++      return raw === null ? latest.current : (JSON.parse(raw) as T);
+     } catch {
+-      return initial;
++      return latest.current;
+     }
+-  });
++  }, [key]);
++
++  const [value, setValue] = useState<T>(read);
++
++  const update = useCallback(
++    (change: (current: T) => T) => {
++      // From what is stored, not from what this window last showed: another one may have written since.
++      const next = change(read());
++      latest.current = next;
++      try {
++        window.localStorage.setItem(key, JSON.stringify(next));
++      } catch {
++        // Private mode or quota: the state still works for this visit.
++      }
++      setValue(next);
++    },
++    [key, read],
++  );
+ 
+   useEffect(() => {
+-    try {
+-      window.localStorage.setItem(key, JSON.stringify(value));
+-    } catch {
+-      // Private mode or quota: the state still works for this visit.
+-    }
+-  }, [key, value]);
++    // Fires in the other windows only. Its key is null when the whole storage was cleared.
++    const onStorage = (event: StorageEvent) => {
++      if (event.key !== key && event.key !== null) return;
++      if (window.localStorage.getItem(key) === null) latest.current = initial;
++      setValue(read());
++    };
++    window.addEventListener('storage', onStorage);
++    return () => window.removeEventListener('storage', onStorage);
++    // `initial` is often a new array on every render; only the first one counts.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [key, read]);
+ 
+-  return [value, setValue] as const;
++  return [value, update] as const;
+ }

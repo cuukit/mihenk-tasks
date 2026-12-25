@@ -1,0 +1,562 @@
+# MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
+diff --git a/dev/api.ts b/dev/api.ts
+index 66f173d..4440dd9 100644
+--- a/dev/api.ts
++++ b/dev/api.ts
+@@ -63,6 +63,8 @@ async function route(client: MemoryClient, req: IncomingMessage): Promise<unknow
+       const { status } = await json<{ status: Parameters<MemoryClient['updateOrderStatus']>[1] }>(req);
+       return client.updateOrderStatus(id, status);
+     }
++    case 'POST offers':
++      return client.checkOffers((await json<{ productIds: string[] }>(req)).productIds);
+     default:
+       return undefined;
+   }
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 8493026..9a833a1 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -3,6 +3,7 @@ import type {
+   Category,
+   CreateOrderInput,
+   CreateReviewInput,
++  Offer,
+   Order,
+   OrderStatus,
+   Product,
+@@ -28,6 +29,8 @@ export interface ApiClient {
+   importStock(counts: StockCount[]): Promise<Product[]>;
+   /** Resolves to null when the code is unknown or expired. */
+   getPromotion(code: string): Promise<Promotion | null>;
++  /** Price and stock of these products right now, in the same order. Never cached. */
++  checkOffers(productIds: string[]): Promise<Offer[]>;
+   createOrder(input: CreateOrderInput): Promise<Order>;
+   getOrder(id: string): Promise<Order>;
+   /**
+diff --git a/src/api/httpClient.ts b/src/api/httpClient.ts
+index eb9a1ff..3763ef3 100644
+--- a/src/api/httpClient.ts
++++ b/src/api/httpClient.ts
+@@ -36,6 +36,7 @@ export function createHttpClient(baseUrl: string): ApiClient {
+       }),
+     importStock: (counts) => request(baseUrl, '/products/stock', { method: 'POST', body: JSON.stringify(counts) }),
+     getPromotion: (code) => get(`/promotions/${encodeURIComponent(code)}`),
++    checkOffers: (productIds) => request(baseUrl, '/offers', { method: 'POST', body: JSON.stringify({ productIds }) }),
+     createOrder: (input) =>
+       request(baseUrl, '/orders', { method: 'POST', body: JSON.stringify(input) }),
+     getOrder: (id) => get(`/orders/${encodeURIComponent(id)}`),
+diff --git a/src/api/memoryClient.ts b/src/api/memoryClient.ts
+index e1ddb54..92b893d 100644
+--- a/src/api/memoryClient.ts
++++ b/src/api/memoryClient.ts
+@@ -115,10 +115,19 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+     async getPromotion(code) {
+       return clone(findPromotion(code));
+     },
++    async checkOffers(productIds) {
++      return productIds.map((productId) => {
++        const product = products.find((p) => p.id === productId);
++        if (!product?.active) return { productId, state: 'gone' as const, price: product?.price ?? 0, stock: 0 };
++        const { price, stock } = product;
++        return { productId, state: stock > 0 ? ('available' as const) : ('sold_out' as const), price, stock };
++      });
++    },
+     async createOrder(input: CreateOrderInput) {
+       if (input.lines.length === 0) throw new ApiError('Order has no lines', 422);
+       const lines = input.lines.map((line) => {
+         const product = find(line.productId);
++        if (!product.active) throw new ApiError(`We no longer sell ${product.name}`, 409);
+         if (line.quantity > product.stock) {
+           throw new ApiError(`Only ${product.stock} of ${product.name} left`, 409);
+         }
+@@ -128,6 +137,9 @@ export function createMemoryClient(seed: MemorySeed = {}): MemoryClient {
+       const promotion = input.promoCode ? findPromotion(input.promoCode) : null;
+       const discount = promotion ? Math.round((subtotal * promotion.percentOff) / 100) : 0;
+       const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FLAT_RATE;
++      if (input.agreed && (input.agreed.subtotal !== subtotal || input.agreed.shipping !== shipping)) {
++        throw new ApiError('Something in your cart now has another price', 409);
++      }
+       for (const line of lines) {
+         find(line.productId).stock -= line.quantity;
+       }
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 91a2609..b4070c1 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -49,6 +49,16 @@ export interface OrderLine {
+   quantity: number;
+ }
+ 
++/** What the API says of a product somebody wants to buy, as of this moment. */
++export interface Offer {
++  productId: string;
++  /** `gone`: not sold any more. */
++  state: 'available' | 'sold_out' | 'gone';
++  /** Cents. */
++  price: number;
++  stock: number;
++}
++
+ export interface Customer {
+   fullName: string;
+   email: string;
+@@ -61,6 +71,8 @@ export interface Customer {
+ export interface CreateOrderInput {
+   customer: Customer;
+   lines: OrderLine[];
++  /** Subtotal and shipping the shopper has agreed to, in cents; at any other the API answers 409. */
++  agreed?: { subtotal: number; shipping: number };
+   /** Optional promotion code; the API applies it again server-side. */
+   promoCode?: string;
+ }
+diff --git a/src/features/cart/CartContext.tsx b/src/features/cart/CartContext.tsx
+index e31f764..ec7462a 100644
+--- a/src/features/cart/CartContext.tsx
++++ b/src/features/cart/CartContext.tsx
+@@ -1,28 +1,46 @@
+-import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
++import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
++import { useApi } from '../../api/client';
++import type { Offer } from '../../api/types';
+ import { useLocalStorage } from '../../hooks/useLocalStorage';
+ import { cartReducer, emptyCart, type CartAction, type CartState } from './cartReducer';
++import { offeredLine, type OfferedLine } from './offers';
+ import { computeTotals, type CartTotals } from './totals';
+ 
+ const STORAGE_KEY = 'shop-web:cart:v2';
+ 
+ interface CartContextValue {
+   cart: CartState;
++  offered: OfferedLine[];
+   totals: CartTotals;
+   dispatch: (action: CartAction) => void;
++  /** Asks for the offers of the moment; without an answer the last ones stay. */
++  check: () => Promise<void>;
+ }
+ 
+ const CartContext = createContext<CartContextValue | null>(null);
+ 
+ export function CartProvider({ children }: { children: ReactNode }) {
++  const api = useApi();
+   // useLocalStorage + reducer rather than useReducer so the cart survives reloads.
+   const [cart, setCart] = useLocalStorage<CartState>(STORAGE_KEY, emptyCart);
++  const [offers, setOffers] = useState<Offer[]>([]);
+ 
+   const dispatch = useCallback(
+     (action: CartAction) => setCart((current) => cartReducer(current, action)),
+     [setCart],
+   );
+ 
+-  const value = useMemo(() => ({ cart, totals: computeTotals(cart.lines), dispatch }), [cart, dispatch]);
++  const ids = cart.lines.map((line) => line.productId).join(' ');
++  const check = useCallback(
++    () => (ids === '' ? Promise.resolve() : api.checkOffers(ids.split(' ')).then(setOffers, () => undefined)),
++    [api, ids],
++  );
++
++  const value = useMemo(() => {
++    const offered = cart.lines.map((line) => offeredLine(line, offers.find((o) => o.productId === line.productId)));
++    const counted = offered.filter((o) => o.quantity > 0).map(({ line, price, quantity }) => ({ ...line, price, quantity }));
++    return { cart, offered, totals: computeTotals(counted), dispatch, check };
++  }, [cart, offers, dispatch, check]);
+ 
+   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+ }
+@@ -32,3 +50,17 @@ export function useCart(): CartContextValue {
+   if (!value) throw new Error('useCart must be used inside <CartProvider>');
+   return value;
+ }
++
++/** For a page that shows what is to be paid: `check` runs when it opens and when the window is looked at again. */
++export function useCheckWhileOpen(check: () => Promise<void>) {
++  useEffect(() => {
++    const run = () => void check();
++    run();
++    window.addEventListener('focus', run);
++    window.addEventListener('visibilitychange', run);
++    return () => {
++      window.removeEventListener('focus', run);
++      window.removeEventListener('visibilitychange', run);
++    };
++  }, [check]);
++}
+diff --git a/src/features/cart/CartLineItem.tsx b/src/features/cart/CartLineItem.tsx
+index fe51cfa..5d54a8c 100644
+--- a/src/features/cart/CartLineItem.tsx
++++ b/src/features/cart/CartLineItem.tsx
+@@ -4,14 +4,15 @@ import { QuantityInput } from '../../components/QuantityInput';
+ import { formatMoney } from '../../utils/money';
+ import { stockBadge } from '../../utils/stock';
+ import { useSavedItems } from '../saved/SavedItemsContext';
+-import type { CartLine } from './cartReducer';
+ import { useCart } from './CartContext';
++import type { OfferedLine } from './offers';
+ 
+-export function CartLineItem({ line }: { line: CartLine }) {
++export function CartLineItem({ offered }: { offered: OfferedLine }) {
+   const { dispatch } = useCart();
+   const { save } = useSavedItems();
+   const { track } = useAnalytics();
+-  const lowStock = stockBadge(line.stock);
++  const { line, price, stock, quantity, state, notice } = offered;
++  const lowStock = notice === null ? stockBadge(stock) : null;
+ 
+   const remove = () => {
+     dispatch({ type: 'remove', productId: line.productId });
+@@ -24,23 +25,28 @@ export function CartLineItem({ line }: { line: CartLine }) {
+         <Link to={`/products/${line.productId}`} className="cart-line__name">
+           {line.name}
+         </Link>
+-        <span className="cart-line__unit">{formatMoney(line.price)} each</span>
++        <span className="cart-line__unit">{formatMoney(price)} each</span>
++        {notice && <strong className="cart-line__stock">{notice}</strong>}
+         {lowStock && <span className="cart-line__stock">{lowStock}</span>}
+       </div>
+       <QuantityInput
+         label={`Quantity for ${line.name}`}
+-        value={line.quantity}
+-        max={line.stock}
+-        onChange={(quantity) => dispatch({ type: 'setQuantity', productId: line.productId, quantity })}
++        value={quantity}
++        min={quantity === 0 ? 0 : 1}
++        max={stock}
++        onChange={(wanted) => {
++          if (wanted > 0) dispatch({ type: 'setQuantity', productId: line.productId, quantity: wanted, stock });
++        }}
+       />
+-      <span className="cart-line__total">{formatMoney(line.price * line.quantity)}</span>
++      <span className="cart-line__total">{formatMoney(price * quantity)}</span>
+       <span className="cart-line__actions">
+         <button
+           type="button"
+           className="cart-line__save"
++          hidden={state === 'gone'}
+           aria-label={`Save ${line.name} for later`}
+           onClick={() => {
+-            save({ productId: line.productId, name: line.name, price: line.price });
++            save({ productId: line.productId, name: line.name, price });
+             remove();
+           }}
+         >
+diff --git a/src/features/cart/CartPage.tsx b/src/features/cart/CartPage.tsx
+index 8953873..4422e30 100644
+--- a/src/features/cart/CartPage.tsx
++++ b/src/features/cart/CartPage.tsx
+@@ -5,15 +5,16 @@ import { EmptyState } from '../../components/EmptyState';
+ import { Modal } from '../../components/Modal';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { pluralize } from '../../utils/strings';
+-import { useCart } from './CartContext';
++import { useCart, useCheckWhileOpen } from './CartContext';
+ import { CartLineItem } from './CartLineItem';
+ import { CartSummary } from './CartSummary';
+ import './cart.css';
+ 
+ export function CartPage() {
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, offered, totals, dispatch, check } = useCart();
+   const [confirmingClear, setConfirmingClear] = useState(false);
+   useDocumentTitle('Cart');
++  useCheckWhileOpen(check);
+ 
+   if (cart.lines.length === 0) {
+     return (
+@@ -31,8 +32,8 @@ export function CartPage() {
+         <h1>Cart</h1>
+         <p className="muted">{pluralize(totals.itemCount, 'item')}</p>
+         <ul className="cart-lines" aria-label="Cart items">
+-          {cart.lines.map((line) => (
+-            <CartLineItem key={line.productId} line={line} />
++          {offered.map((o) => (
++            <CartLineItem key={o.line.productId} offered={o} />
+           ))}
+         </ul>
+         <Button variant="link" onClick={() => setConfirmingClear(true)}>
+@@ -41,9 +42,11 @@ export function CartPage() {
+       </div>
+       <aside>
+         <CartSummary totals={totals} />
+-        <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
+-          Go to checkout
+-        </Link>
++        {offered.some((o) => o.quantity > 0) && (
++          <Link to="/checkout" className="btn btn--primary btn--md cart-page__checkout">
++            Go to checkout
++          </Link>
++        )}
+       </aside>
+       <Modal
+         open={confirmingClear}
+diff --git a/src/features/cart/cartReducer.ts b/src/features/cart/cartReducer.ts
+index c6cc7e5..8bf7da0 100644
+--- a/src/features/cart/cartReducer.ts
++++ b/src/features/cart/cartReducer.ts
+@@ -16,7 +16,8 @@ export interface CartState {
+ 
+ export type CartAction =
+   | { type: 'add'; product: Product; quantity: number }
+-  | { type: 'setQuantity'; productId: string; quantity: number }
++  /** `stock`: what there is by now, when that is known better than when the line was added. */
++  | { type: 'setQuantity'; productId: string; quantity: number; stock?: number }
+   | { type: 'remove'; productId: string }
+   | { type: 'clear' };
+ 
+@@ -54,11 +55,11 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
+         return { lines: state.lines.filter((line) => line.productId !== action.productId) };
+       }
+       return {
+-        lines: state.lines.map((line) =>
+-          line.productId === action.productId
+-            ? { ...line, quantity: Math.min(action.quantity, line.stock) }
+-            : line,
+-        ),
++        lines: state.lines.map((line) => {
++          if (line.productId !== action.productId) return line;
++          const stock = action.stock ?? line.stock;
++          return { ...line, quantity: Math.min(action.quantity, stock), stock };
++        }),
+       };
+     case 'remove':
+       return { lines: state.lines.filter((line) => line.productId !== action.productId) };
+diff --git a/src/features/cart/offers.ts b/src/features/cart/offers.ts
+new file mode 100644
+index 0000000..fbe9c25
+--- /dev/null
++++ b/src/features/cart/offers.ts
+@@ -0,0 +1,26 @@
++import type { Offer } from '../../api/types';
++import { formatMoney } from '../../utils/money';
++import type { CartLine } from './cartReducer';
++
++/** A line of the cart next to what the API offers today. */
++export interface OfferedLine {
++  line: CartLine;
++  state: Offer['state'];
++  price: number;
++  stock: number;
++  /** What can be had of it; 0 when it can't be bought. */
++  quantity: number;
++  /** Null when all is as it was. */
++  notice: string | null;
++}
++
++export function offeredLine(line: CartLine, offer: Offer | undefined): OfferedLine {
++  // Without an answer the cart is taken at its word.
++  const { state, price, stock } = offer ?? { state: 'available', price: line.price, stock: Math.max(line.stock, line.quantity) };
++  if (state === 'gone') return { line, state, price: line.price, stock: 0, quantity: 0, notice: 'No longer available' };
++  if (state === 'sold_out') return { line, state, price, stock: 0, quantity: 0, notice: 'Out of stock' };
++  const notices = [];
++  if (line.quantity > stock) notices.push(`Only ${stock} left`);
++  if (price !== line.price) notices.push(`${formatMoney(price)} now, was ${formatMoney(line.price)}`);
++  return { line, state, price, stock, quantity: Math.min(line.quantity, stock), notice: notices.join('. ') || null };
++}
+diff --git a/src/features/cart/totals.ts b/src/features/cart/totals.ts
+index 5c93550..1ea1db2 100644
+--- a/src/features/cart/totals.ts
++++ b/src/features/cart/totals.ts
+@@ -19,7 +19,7 @@ export function computeTotals(lines: CartLine[]): CartTotals {
+   if (itemCount === 0) {
+     return { itemCount, subtotal: 0, shipping: 0, total: 0, freeShippingRemaining: FREE_SHIPPING_THRESHOLD };
+   }
+-  const freeShipping = subtotal > FREE_SHIPPING_THRESHOLD;
++  const freeShipping = subtotal >= FREE_SHIPPING_THRESHOLD;
+   const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
+   return {
+     itemCount,
+diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
+index cd10d44..e164619 100644
+--- a/src/features/checkout/CheckoutPage.tsx
++++ b/src/features/checkout/CheckoutPage.tsx
+@@ -6,7 +6,7 @@ import { Button } from '../../components/Button';
+ import { EmptyState } from '../../components/EmptyState';
+ import { Field } from '../../components/Field';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+-import { useCart } from '../cart/CartContext';
++import { useCart, useCheckWhileOpen } from '../cart/CartContext';
+ import { CartSummary } from '../cart/CartSummary';
+ import { useRecentOrders } from '../orders/recentOrders';
+ import { DispatchNote } from '../shipping/DispatchNote';
+@@ -23,7 +23,7 @@ import './checkout.css';
+ export function CheckoutPage() {
+   const api = useApi();
+   const navigate = useNavigate();
+-  const { cart, totals, dispatch } = useCart();
++  const { cart, offered, totals, dispatch, check } = useCart();
+   const [values, setValues] = useState<CheckoutValues>(emptyCheckout);
+   const [errors, setErrors] = useState<CheckoutErrors>({});
+   const [submitting, setSubmitting] = useState(false);
+@@ -32,6 +32,7 @@ export function CheckoutPage() {
+   const { track } = useAnalytics();
+   const [, rememberOrder] = useRecentOrders();
+   useDocumentTitle('Checkout');
++  useCheckWhileOpen(check);
+ 
+   const hasLines = cart.lines.length > 0;
+   useEffect(() => {
+@@ -70,13 +71,15 @@ export function CheckoutPage() {
+     try {
+       const order = await api.createOrder({
+         customer: values,
+-        lines: cart.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
++        lines: offered.filter((o) => o.quantity > 0).map((o) => ({ productId: o.line.productId, quantity: o.quantity })),
++        agreed: { subtotal: totals.subtotal, shipping: totals.shipping },
+       });
+       rememberOrder(order.id);
+       track({ name: 'order_placed', orderId: order.id, total: order.total });
+       dispatch({ type: 'clear' });
+       navigate(`/orders/${order.id}`);
+     } catch (error) {
++      await check();
+       setSubmitError(error instanceof Error ? error.message : 'Could not place the order');
+       setSubmitting(false);
+     }
+@@ -86,6 +89,19 @@ export function CheckoutPage() {
+     <div className="checkout-page">
+       <form ref={formRef} className="checkout-form" noValidate onSubmit={onSubmit} aria-labelledby="checkout-title">
+         <h1 id="checkout-title">Checkout</h1>
++        {offered.some((o) => o.notice) && (
++          <dl role="status">
++            {offered.map(
++              ({ line, notice }) =>
++                notice && (
++                  <div key={line.productId}>
++                    <dt>{line.name}</dt>
++                    <dd>{notice}</dd>
++                  </div>
++                ),
++            )}
++          </dl>
++        )}
+         <Field label="Full name" error={errors.fullName}>
+           {(control) => (
+             <input {...control} name="fullName" autoComplete="name" value={values.fullName} onChange={update('fullName')} />
+@@ -146,7 +162,7 @@ export function CheckoutPage() {
+             {submitError}
+           </p>
+         )}
+-        <Button type="submit" variant="primary" disabled={submitting}>
++        <Button type="submit" variant="primary" disabled={submitting || totals.itemCount === 0}>
+           {submitting ? 'Placing order…' : 'Place order'}
+         </Button>
+       </form>
+diff --git a/src/features/saved/SavedPage.tsx b/src/features/saved/SavedPage.tsx
+index 83d1291..a6d6e81 100644
+--- a/src/features/saved/SavedPage.tsx
++++ b/src/features/saved/SavedPage.tsx
+@@ -1,5 +1,7 @@
++import { useCallback, useState } from 'react';
+ import { Link } from 'react-router';
+-import type { Product } from '../../api/types';
++import { useApi } from '../../api/client';
++import type { Offer, Product } from '../../api/types';
+ import { useAnalytics } from '../../analytics/AnalyticsContext';
+ import { Badge } from '../../components/Badge';
+ import { Button } from '../../components/Button';
+@@ -8,7 +10,7 @@ import { useToast } from '../../components/Toast';
+ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+ import { formatPrice, toDollars } from '../../utils/legacyFormat';
+ import { pluralize } from '../../utils/strings';
+-import { useCart } from '../cart/CartContext';
++import { useCart, useCheckWhileOpen } from '../cart/CartContext';
+ import { useCatalog } from '../products/CatalogContext';
+ import { priceDrop, savedTotal } from './savedItems';
+ import { useSavedItems } from './SavedItemsContext';
+@@ -21,6 +23,13 @@ export function SavedPage() {
+   const toast = useToast();
+   const catalog = useCatalog();
+   useDocumentTitle('Saved for later');
++  const api = useApi();
++  const [offers, setOffers] = useState<Offer[]>([]);
++  const ids = items.map((item) => item.productId).join(' ');
++  const check = useCallback(async () => {
++    if (ids !== '') await api.checkOffers(ids.split(' ')).then(setOffers, () => undefined);
++  }, [api, ids]);
++  useCheckWhileOpen(check);
+ 
+   if (items.length === 0) {
+     return (
+@@ -32,7 +41,13 @@ export function SavedPage() {
+     );
+   }
+ 
+-  const current = (productId: string): Product | undefined => catalog.find(productId);
++  /** The product of this visit's listing at the price and stock of today. */
++  const current = (productId: string): Product | undefined => {
++    const product = catalog.find(productId);
++    const offer = offers.find((o) => o.productId === productId);
++    if (!product || offer?.state === 'gone') return undefined;
++    return offer ? { ...product, price: offer.price, stock: offer.stock } : product;
++  };
+   const loaded = catalog.ready;
+ 
+   const moveToCart = (product: Product) => {
+diff --git a/src/hooks/useLocalStorage.ts b/src/hooks/useLocalStorage.ts
+index a4aa053..d9e6ac1 100644
+--- a/src/hooks/useLocalStorage.ts
++++ b/src/hooks/useLocalStorage.ts
+@@ -1,26 +1,49 @@
+-import { useEffect, useState } from 'react';
++import { useCallback, useEffect, useRef, useState } from 'react';
++
++function readStored<T>(key: string): T | undefined {
++  try {
++    const raw = window.localStorage.getItem(key);
++    return raw === null ? undefined : (JSON.parse(raw) as T);
++  } catch {
++    return undefined;
++  }
++}
+ 
+ /**
+  * State mirrored to localStorage under `key`. Falls back to `initial` when the
+  * stored value is missing or not valid JSON (an old format, a manual edit).
++ * The windows of one browser tell each other about every change.
+  */
+ export function useLocalStorage<T>(key: string, initial: T) {
+-  const [value, setValue] = useState<T>(() => {
+-    try {
+-      const raw = window.localStorage.getItem(key);
+-      return raw === null ? initial : (JSON.parse(raw) as T);
+-    } catch {
+-      return initial;
+-    }
+-  });
++  const [value, setValue] = useState<T>(() => readStored<T>(key) ?? initial);
++  const current = useRef(value);
++  const channel = useRef<BroadcastChannel | null>(null);
+ 
+   useEffect(() => {
+-    try {
+-      window.localStorage.setItem(key, JSON.stringify(value));
+-    } catch {
+-      // Private mode or quota: the state still works for this visit.
+-    }
+-  }, [key, value]);
++    const own = new BroadcastChannel(key);
++    channel.current = own;
++    own.onmessage = (event: MessageEvent<T>) => {
++      current.current = event.data;
++      setValue(event.data);
++    };
++    return () => own.close();
++  }, [key]);
++
++  const update = useCallback(
++    (change: (value: T) => T) => {
++      // Another window's change may be stored already while its message is still on the way.
++      const next = change(readStored<T>(key) ?? current.current);
++      current.current = next;
++      try {
++        window.localStorage.setItem(key, JSON.stringify(next));
++      } catch {
++        // Private mode or quota: the state still works for this visit.
++      }
++      setValue(next);
++      channel.current?.postMessage(next);
++    },
++    [key],
++  );
+ 
+-  return [value, setValue] as const;
++  return [value, update] as const;
+ }
