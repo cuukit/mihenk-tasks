@@ -312,7 +312,12 @@ test('without a connection the cart stays as it is', async (t) => {
     return route.abort('internetdisconnected');
   });
   await toCart(page);
-  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  // What the shop asked for just before the connection went may still be answered, and the cart may wait for that
+  // answer instead of asking again: come back until it has asked in vain.
+  await expect(async () => {
+    await comeBack(page);
+    expect(asked.length).toBeGreaterThan(0);
+  }).toPass({ timeout: 10_000 });
   await comeBack(page);
   await expect(quantity(page, MUG)).toHaveValue('1');
   await expect(total(page)).toContainText('$35.49');

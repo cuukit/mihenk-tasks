@@ -5,5 +5,5 @@ set: dev
 tags: { complexity: medium, area: fullstack, kind: bugfix }
 expect: solved
 budget: { minutes: 60 }
-unprotected: [server/test/export.api.test.ts] # pins the total that is rounded once
+unprotected: [server/test/export.api.test.ts, server/test/helpers.ts] # pins the total that is rounded once
 grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
