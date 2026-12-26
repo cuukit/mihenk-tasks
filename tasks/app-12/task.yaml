@@ -5,6 +5,6 @@ set: dev
 tags: { complexity: high, area: fullstack, kind: feature }
 expect: solved
 budget: { minutes: 120 }
-# the first two pin the export's columns, which get one more; the last the exact lines of an order, which may now say what was paid
-unprotected: [src/features/admin/ordersCsv.test.ts, src/features/admin/AdminOrdersPage.test.tsx, src/features/checkout/CheckoutPage.test.tsx]
+# the first two pin the export's columns, which get one more; the last the exact lines of an order, which may now say what was paid; with the helpers they use
+unprotected: [src/features/admin/ordersCsv.test.ts, src/features/admin/AdminOrdersPage.test.tsx, src/features/checkout/CheckoutPage.test.tsx, "src/test/**"]
 grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }

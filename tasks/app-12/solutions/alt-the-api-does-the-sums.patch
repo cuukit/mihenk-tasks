@@ -547,7 +547,7 @@ index 5c93550..1ea1db2 100644
    return {
      itemCount,
 diff --git a/src/features/checkout/CheckoutPage.test.tsx b/src/features/checkout/CheckoutPage.test.tsx
-index 1080b0b..427f8bc 100644
+index 1080b0b..29bf853 100644
 --- a/src/features/checkout/CheckoutPage.test.tsx
 +++ b/src/features/checkout/CheckoutPage.test.tsx
 @@ -51,7 +51,7 @@ describe('CheckoutPage', () => {
@@ -559,6 +559,30 @@ index 1080b0b..427f8bc 100644
      ]);
      expect(screen.queryByRole('link', { name: /items/ })).not.toBeInTheDocument();
    });
+@@ -90,3 +90,23 @@ describe('CheckoutPage', () => {
+     expect(await screen.findByRole('row', { name: /^#100231/ })).toHaveTextContent('$42.99');
+   });
+ });
++
++describe('a discount code at checkout', () => {
++  it('does not place the order at another price when the code ends while the form is filled in', async () => {
++    let now = new Date('2026-11-30T20:00:00.000Z');
++    const line = { productId: 'p-108', name: 'Fountain Pen', price: 3800, quantity: 2, stock: 10 };
++    window.localStorage.setItem('shop-web:cart:v2', JSON.stringify({ lines: [line] }));
++    window.localStorage.setItem('shop-web:code:v1', JSON.stringify('AUTUMN10'));
++    const { user, api } = renderApp('/checkout', { now: () => now });
++    expect(await screen.findByRole('row', { name: /^Total/ })).toHaveTextContent('$66.00');
++    for (const [label, text] of [['Full name', 'Ada Lovelace'], ['Email', 'ada@example.com'], ['Address', '12 Analytical Row'], ['City', 'Springfield'], ['Postal code', '62704']] as const) {
++      await user.type(screen.getByLabelText(label), text);
++    }
++
++    now = new Date('2026-12-01T00:30:00.000Z');
++    await user.click(screen.getByRole('button', { name: 'Place order' }));
++
++    expect(await screen.findByText('AUTUMN10 ended on Nov 30, 2026')).toBeInTheDocument();
++    expect(api.orders).toHaveLength(0);
++  });
++});
 diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
 index cd10d44..1effdf2 100644
 --- a/src/features/checkout/CheckoutPage.tsx
@@ -627,3 +651,24 @@ index 4717a20..787464e 100644
        <p>
          Total paid: <strong>{formatMoney(order.total)}</strong>
        </p>
+diff --git a/src/test/renderApp.tsx b/src/test/renderApp.tsx
+index 49fa4a5..0974293 100644
+--- a/src/test/renderApp.tsx
++++ b/src/test/renderApp.tsx
+@@ -10,13 +10,13 @@ import { FIXED_NOW } from './factories';
+ interface RenderAppOptions {
+   /** Defaults to a memory API over the seed data, on the same clock as the app. */
+   api?: MemoryClient;
+-  /** The app's clock. Defaults to FIXED_NOW. */
+-  now?: Date;
++  /** The app's clock, or a function where time goes on while the page is open. Defaults to FIXED_NOW. */
++  now?: Date | (() => Date);
+ }
+ 
+ /** Renders the whole app (layout, providers, routes) at `path`, the way a visitor meets it. */
+ export function renderApp(path = '/', { now = FIXED_NOW, api }: RenderAppOptions = {}) {
+-  const clock = () => now;
++  const clock = typeof now === 'function' ? now : () => now;
+   const client = api ?? createMemoryClient({ now: clock });
+   const analytics = createMemorySink();
+   const router = createMemoryRouter(routes, { initialEntries: [path] });

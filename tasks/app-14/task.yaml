@@ -5,5 +5,5 @@ set: dev
 tags: { complexity: high, area: frontend, kind: feature }
 expect: solved
 budget: { minutes: 120 }
-unprotected: [src/features/cart/cartReducer.test.ts] # pins the exact line of a cart, which may now remember more
+unprotected: [src/features/cart/cartReducer.test.ts, "src/test/**"] # pins the exact line of a cart, which may now remember more; with the helpers it uses
 grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
