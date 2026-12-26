@@ -2,12 +2,14 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
 import { exactly, straight } from './quotes.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const [name, costCentre, domain] of [
     ['Sales', 'CC-4100', 'sales.acme.example'],
     ['Marketing', 'CC-4300', 'mkt.acme.example'],

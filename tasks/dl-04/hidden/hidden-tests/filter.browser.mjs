@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { SET_ASIDE, setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const [name, costCentre, domain] of [
     ['Sales', 'CC-4100', 'sales.acme.example'],
     ['Marketing', 'CC-4300', 'mkt.acme.example'],
@@ -91,7 +93,7 @@ test('the menu opens the whole list again', async (t) => {
 
 test('it works together with the other filters and the export', async (t) => {
   const page = await app.open(t, '/tickets');
-  await expect(filter(page).getByRole('option')).toHaveText(['Any department', 'No department', 'Archive (inactive)', 'Marketing', 'Sales']);
+  await expect(filter(page).getByRole('option').filter({ hasNotText: SET_ASIDE })).toHaveText(['Any department', 'No department', 'Archive (inactive)', 'Marketing', 'Sales']);
   await page.getByLabel('Search', { exact: true }).fill('case 3');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await total(page, 1);

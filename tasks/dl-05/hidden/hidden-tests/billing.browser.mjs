@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const [name, costCentre, domain] of [
     ['Sales', 'CC-4100', 'sales.acme.example'],
     ['Legal', 'CC-4200', 'legal.acme.example'],

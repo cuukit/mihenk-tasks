@@ -165,6 +165,13 @@ git, and two pairs merge cleanly and can be wrong together when made without
 the other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so;
 each says in its own words what it needs.
 
+dl-01 says that the demo data doesn't need any departments, not that it has
+none. So whatever makes departments of its own calls `helpers/departments.mjs`
+first (a copy lies beside each `app.mjs` that needs it, the same to the byte):
+it renames the ones the app came with, takes their domains and tickets, and
+leaves them out where a whole list is compared. The `alt-demo-departments`
+solutions ship such departments, one of them with a demo ticket.
+
 `journeys/desk-release/` holds what a person does with the release
 afterwards, in a browser: five walks, each crossing the two issues named
 beside it in `taskset.yaml`, and `starts`, which only says whether the app

@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, type, useApp } from './app.mjs';
+import { isSetAside, setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const body of [
     { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example', 'crm.acme.example'] },
     { name: 'Legal', costCentre: 'CC-4200' },
@@ -20,7 +22,7 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 /** Nobody said what the cell of a department without domains reads: nothing, a dash or a word are as good. */
 const named = (domains) => (/^(\W*|none|n\/a|no( email)? domains)$/i.test(domains) ? '' : domains);
 
-/** The table's rows by these columns, wherever they stand and whatever other columns there are. */
+/** The table's rows by these columns, wherever they stand and whatever other columns there are; without the departments the app came with, if any. */
 async function rows(page) {
   const table = page.getByRole('table');
   const headers = (await table.getByRole('columnheader').allTextContents()).map((text) => text.trim());
@@ -30,6 +32,7 @@ async function rows(page) {
     .slice(1)
     .filter((row) => row.length >= COLUMNS.length)
     .map((row) => at.map((index) => row[index]))
+    .filter(([name]) => !isSetAside(name))
     .map(([name, costCentre, domains, status]) => [name, costCentre, named(domains ?? 'no such column'), status]);
 }
 const row = async (page, name) => (await rows(page)).find(([first]) => first === name);

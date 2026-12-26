@@ -1,9 +1,11 @@
 // MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { expect, type, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
 import { exactly } from './quotes.mjs';
 
 const app = useApp();
+before(() => setDepartmentsAside(app));
 
 const menu = (page, name) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
