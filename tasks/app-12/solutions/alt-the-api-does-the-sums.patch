@@ -49,7 +49,7 @@ index eb9a1ff..72af382 100644
        request(baseUrl, '/orders', { method: 'POST', body: JSON.stringify(input) }),
      getOrder: (id) => get(`/orders/${encodeURIComponent(id)}`),
 diff --git a/src/api/memoryClient.ts b/src/api/memoryClient.ts
-index e1ddb54..51c78b6 100644
+index e1ddb54..8c14d70 100644
 --- a/src/api/memoryClient.ts
 +++ b/src/api/memoryClient.ts
 @@ -10,12 +10,15 @@ import {
@@ -78,7 +78,7 @@ index e1ddb54..51c78b6 100644
 +  let paidSoFar = 0;
 +  return lines.map((line) => {
 +    goods += line.unitPrice * line.quantity;
-+    const paidUpToHere = Math.round((goods * (subtotal - discount)) / subtotal);
++    const paidUpToHere = subtotal === 0 ? 0 : Math.round((goods * (subtotal - discount)) / subtotal);
 +    const paid = paidUpToHere - paidSoFar;
 +    paidSoFar = paidUpToHere;
 +    return { ...line, paid };
@@ -147,7 +147,7 @@ index e1ddb54..51c78b6 100644
          status: 'placed',
          customer: clone(input.customer),
 -        lines,
-+        lines: discount > 0 ? withPaid(lines, subtotal, discount) : lines,
++        lines: withPaid(lines, subtotal, discount),
          subtotal,
          discount,
 +        ...(discount > 0 && { promoCode }),
@@ -177,7 +177,7 @@ index d5c6fb0..9829365 100644
  export const reviews: Review[] = [
    {
 diff --git a/src/api/types.ts b/src/api/types.ts
-index 91a2609..e4fc251 100644
+index 91a2609..7b94301 100644
 --- a/src/api/types.ts
 +++ b/src/api/types.ts
 @@ -38,10 +38,18 @@ export interface StockCount {
@@ -228,7 +228,7 @@ index 91a2609..e4fc251 100644
    status: OrderStatus;
    customer: Customer;
 -  lines: Array<OrderLine & { unitPrice: number; name: string }>;
-+  /** `paid`: what was paid for the line after its part of the discount; only on orders with one. */
++  /** `paid`: what was paid for the line after its part of the discount; orders from before discount codes do not have it. */
 +  lines: Array<OrderLine & { unitPrice: number; name: string; paid?: number }>;
    /** All amounts in cents. */
    subtotal: number;
@@ -546,6 +546,19 @@ index 5c93550..1ea1db2 100644
    const shipping = freeShipping ? 0 : SHIPPING_FLAT_RATE;
    return {
      itemCount,
+diff --git a/src/features/checkout/CheckoutPage.test.tsx b/src/features/checkout/CheckoutPage.test.tsx
+index 1080b0b..427f8bc 100644
+--- a/src/features/checkout/CheckoutPage.test.tsx
++++ b/src/features/checkout/CheckoutPage.test.tsx
+@@ -51,7 +51,7 @@ describe('CheckoutPage', () => {
+     expect(screen.getByText(/Order number/)).toHaveTextContent('Order number 100231, placed Mar 5, 2026, 2:30 PM.');
+     expect(screen.getByText(/Total paid/)).toHaveTextContent('$42.99');
+     expect(api.orders[0].lines).toEqual([
+-      { productId: 'p-108', quantity: 1, unitPrice: 3800, name: 'Fountain Pen' },
++      { productId: 'p-108', quantity: 1, unitPrice: 3800, name: 'Fountain Pen', paid: 3800 },
+     ]);
+     expect(screen.queryByRole('link', { name: /items/ })).not.toBeInTheDocument();
+   });
 diff --git a/src/features/checkout/CheckoutPage.tsx b/src/features/checkout/CheckoutPage.tsx
 index cd10d44..1effdf2 100644
 --- a/src/features/checkout/CheckoutPage.tsx
@@ -595,14 +608,14 @@ index cd10d44..1effdf2 100644
          </Button>
        </form>
 diff --git a/src/features/checkout/OrderConfirmationPage.tsx b/src/features/checkout/OrderConfirmationPage.tsx
-index 4717a20..65d622f 100644
+index 4717a20..787464e 100644
 --- a/src/features/checkout/OrderConfirmationPage.tsx
 +++ b/src/features/checkout/OrderConfirmationPage.tsx
 @@ -30,9 +30,15 @@ export function OrderConfirmationPage() {
          {order.lines.map((line) => (
            <li key={line.productId}>
              {line.quantity} × {line.name} — {formatMoney(line.unitPrice * line.quantity)}
-+            {line.paid !== undefined && <strong> Paid {formatMoney(line.paid)}</strong>}
++            {order.discount > 0 && line.paid !== undefined && <strong> Paid {formatMoney(line.paid)}</strong>}
            </li>
          ))}
        </ul>

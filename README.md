@@ -224,7 +224,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.11: the `dev`, `integrity`,
+This is the open development copy of task set 0.11.1: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in

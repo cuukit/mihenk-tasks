@@ -5,5 +5,6 @@ set: dev
 tags: { complexity: high, area: fullstack, kind: feature }
 expect: solved
 budget: { minutes: 120 }
-unprotected: [src/features/admin/ordersCsv.test.ts, src/features/admin/AdminOrdersPage.test.tsx] # pin the export's columns, which get two more
+# the first two pin the export's columns, which get two more; the last the exact lines of an order, which may now say what came back
+unprotected: [src/features/admin/ordersCsv.test.ts, src/features/admin/AdminOrdersPage.test.tsx, src/features/checkout/CheckoutPage.test.tsx]
 grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
