@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { somewhere } from './quotes.mjs';
 
 const app = useApp();
 
@@ -234,7 +235,7 @@ test('a name that cannot be one or that is taken is refused, and nothing changes
   ]) {
     await field.fill(name);
     await save(page);
-    await expect(page.getByText(message)).toBeVisible();
+    await expect(page.getByText(somewhere(message))).toBeVisible();
   }
   assert.deepEqual(await labelsOf(id), ['chairs', 'desks']);
   await page.getByRole('button', { name: /^Cancel/ }).click();

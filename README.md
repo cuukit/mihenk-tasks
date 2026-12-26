@@ -108,6 +108,9 @@ Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
 app on a free port, opens it in headless Chromium and stops it. Each task
 holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
 a hidden folder must hold all that grading lays over the branch.
+`helpers/quotes.mjs` goes the same way into the tests that compare a text of
+the app with a quote or an apostrophe in it: the straight and the typographic
+ones say the same. What somebody typed is still compared to the letter.
 
 ### How the hard ones were chosen (app-09 to app-14)
 

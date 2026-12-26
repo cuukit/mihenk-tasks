@@ -528,7 +528,7 @@ index 0000000..d95a946
 +
 +  it('refuses names that cannot be one, and names in use', async () => {
 +    await ticket(['vpn', 'network']);
-+    assert.equal((await rename('vpn', 'v p n')).body.error.fields.name, "This can't be a label.");
++    assert.equal((await rename('vpn', 'v p n')).body.error.fields.name, "This can’t be a label.");
 +    assert.equal((await rename('vpn', 'Network')).body.error.fields.name, 'There is a label with this name already.');
 +    assert.equal(await found('vpn'), 1);
 +  });
@@ -544,7 +544,7 @@ index 0000000..0572dd6
 +const LABEL = /^[a-z0-9-]{1,24}$/;
 +
 +export const LABEL_MESSAGES = {
-+  invalid: "This can't be a label.",
++  invalid: "This can’t be a label.",
 +  taken: 'There is a label with this name already.',
 +} as const;
 +
