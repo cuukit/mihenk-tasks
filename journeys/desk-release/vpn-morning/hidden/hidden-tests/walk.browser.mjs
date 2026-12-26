@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   await app.request('POST', '/api/departments', { body: { name: 'Sales', costCentre: 'CC-4100', domains: ['sales.acme.example'] } });
   for (const [title, requester] of [
     ['VPN is down', 'kim@sales.acme.example'],

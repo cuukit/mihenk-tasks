@@ -1,8 +1,11 @@
 // MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { expect, type, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
+import { exactly } from './quotes.mjs';
 
 const app = useApp();
+before(() => setDepartmentsAside(app));
 
 const menu = (page, name) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -36,7 +39,7 @@ async function openTicket(page, title) {
 test('a department set up on its page is there for the tickets at once, under its new name and after it is closed down', async (t) => {
   const page = await app.open(t, '/tickets/new');
   // dl-02: 'The form for a new ticket has a "Department" field with "By the requester\'s address" chosen at first'
-  await expect(page.getByLabel('Department').locator('option:checked')).toHaveText("By the requester's address");
+  await expect(page.getByLabel('Department').locator('option:checked')).toHaveText(exactly("By the requester's address"));
 
   // dl-03: '"Departments" in the main menu opens it'
   await menu(page, 'Departments').click();

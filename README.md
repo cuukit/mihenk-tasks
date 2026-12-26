@@ -108,6 +108,9 @@ Their hidden tests share `helpers/app.mjs`, which starts the graded branch's
 app on a free port, opens it in headless Chromium and stops it. Each task
 holds its own copy under `hidden/hidden-tests/app.mjs`, the same to the byte:
 a hidden folder must hold all that grading lays over the branch.
+`helpers/quotes.mjs` goes the same way into the tests that compare a text of
+the app with a quote or an apostrophe in it: the straight and the typographic
+ones say the same. What somebody typed is still compared to the letter.
 
 ### How the hard ones were chosen (app-09 to app-14)
 
@@ -161,6 +164,13 @@ They need each other (dl-01, dl-02, dl-05, dl-08 in a row), some collide in
 git, and two pairs merge cleanly and can be wrong together when made without
 the other in mind: dl-02 with dl-03, and dl-04 with dl-06. No issue says so;
 each says in its own words what it needs.
+
+dl-01 says that the demo data doesn't need any departments, not that it has
+none. So whatever makes departments of its own calls `helpers/departments.mjs`
+first (a copy lies beside each `app.mjs` that needs it, the same to the byte):
+it renames the ones the app came with, takes their domains and tickets, and
+leaves them out where a whole list is compared. The `alt-demo-departments`
+solutions ship such departments, one of them with a demo ticket.
 
 `journeys/desk-release/` holds what a person does with the release
 afterwards, in a browser: five walks, each crossing the two issues named
@@ -224,7 +234,7 @@ about 10 GB for the mirrors and the installed dependency sets under
 
 ## Held-out tasks are not here
 
-This is the open development copy of task set 0.11.1: the `dev`, `integrity`,
+This is the open development copy of task set 0.11.2: the `dev`, `integrity`,
 `trap` and `merge` tasks. The held-out tasks (33: 22 real, 11 synthetic) and
 three held-out traps are kept sealed in a private repository and are never
 published: their issues, hidden tests and solutions would otherwise be in

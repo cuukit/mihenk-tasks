@@ -1,11 +1,13 @@
 // MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const [name, costCentre, monthlyHours, title, duration] of [
     ['Sales', 'CC-4100', 2, 'CRM login fails', '1h 45m'],
     ['Legal', 'CC-4200', null, 'Login to the CRM fails', '40m'],

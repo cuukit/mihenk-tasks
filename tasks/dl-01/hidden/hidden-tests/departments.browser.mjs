@@ -1,11 +1,14 @@
 // MIHENK-CANARY-8d7c1ad8-9239-4865-8366-0125479b9185
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { useApp } from './app.mjs';
+import { isSetAside, setDepartmentsAside } from './departments.mjs';
 
 const app = useApp();
+before(() => setDepartmentsAside(app));
 
-const list = async () => (await app.request('GET', '/api/departments')).body;
+/** Without those the app came with, if any. */
+const list = async () => (await app.request('GET', '/api/departments')).body.filter(({ name }) => !isSetAside(name));
 const create = (body) => app.request('POST', '/api/departments', { body });
 const change = (id, body) => app.request('PATCH', `/api/departments/${id}`, { body });
 

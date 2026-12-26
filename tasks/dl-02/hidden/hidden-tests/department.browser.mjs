@@ -2,11 +2,14 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { expect, useApp } from './app.mjs';
+import { setDepartmentsAside } from './departments.mjs';
+import { exactly, straight } from './quotes.mjs';
 
 const app = useApp();
 const ids = {};
 
 before(async () => {
+  await setDepartmentsAside(app);
   for (const [name, costCentre, domain] of [
     ['Sales', 'CC-4100', 'sales.acme.example'],
     ['Marketing', 'CC-4300', 'mkt.acme.example'],
@@ -40,7 +43,7 @@ test('a new ticket goes to the department of the address, or to the one that is 
     ['olga@sales.acme.example', 'Marketing', 'Marketing'],
   ]) {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'New ticket' }).click();
-    await expect(field.locator('option:checked')).toHaveText("By the requester's address");
+    await expect(field.locator('option:checked')).toHaveText(exactly("By the requester's address"));
     const title = `From ${requester}, ${choose ?? 'as it comes'}`;
     await fillForm(page, { title, requester });
     if (choose) await field.selectOption(choose);
@@ -99,7 +102,7 @@ test('a ticket keeps a department that became inactive', async (t) => {
   const offered = page.getByLabel('Department').getByRole('option');
   await expect(offered.filter({ hasText: 'Marketing' })).toBeAttached();
   const texts = await offered.allTextContents();
-  assert.deepEqual(texts, ["By the requester's address", 'No department', 'Marketing', 'Sales']);
+  assert.deepEqual(texts.map(straight), ["By the requester's address", 'No department', 'Marketing', 'Sales']);
   assert.equal((await create({ requester: 'lee@old.acme.example' })).body.departmentId, null);
 });
 
